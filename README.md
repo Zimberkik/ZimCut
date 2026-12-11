@@ -5,6 +5,10 @@
 
 ZimCut © 2026 ZimSoft · MIT License · @Zimberkik · zimcutdev@gmail.com
 
+[![Download](https://img.shields.io/github/v/release/Zimberkik/ZimCut?label=download&color=2ea44f)](https://github.com/Zimberkik/ZimCut/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE.txt)
+
+**Скачать установщик:** [Releases → ZimCut-Setup-1.0.0-ffmpeg.exe](https://github.com/Zimberkik/ZimCut/releases/latest) (ffmpeg внутри, Java не нужна)
+
 ---
 
 ## 🇷🇺 Русский
