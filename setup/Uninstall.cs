@@ -1,0 +1,159 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace ZimCutSetup
+{
+    static class Program
+    {
+        [STAThread]
+        static int Main(string[] args)
+        {
+            // фоновая очистка папки после выхода (запускается копией из %TEMP%)
+            if (args.Length >= 2 && args[0] == "/cleanup")
+            {
+                Cleanup(args[1]);
+                return 0;
+            }
+
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            string dir = FindInstallDir();
+            if (dir == null || !Directory.Exists(dir))
+            {
+                MessageBox.Show("Не нашёл папку установки ZimCut.\nУдалить можно вручную — просто сотри папку.",
+                        "ZimCut", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return 1;
+            }
+
+            DialogResult r = MessageBox.Show(
+                "Удалить ZimCut?\n\n" + dir + "\n\nПроекты, рендеры и настройки в «Видео\\ZimCut» и %APPDATA%\\ZimCut останутся на месте.",
+                "Удаление ZimCut", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (r != DialogResult.Yes) return 0;
+
+            try { KillApp(); } catch { }
+            try { RemoveAssoc(); } catch { }
+            try { RemoveShortcuts(); } catch { }
+            try { RemoveUninstallKey(); } catch { }
+
+            // себя удалить нельзя — копируемся в temp и дочищаем оттуда
+            string tmp = Path.Combine(Path.GetTempPath(), "ZimCutUninst_" + Environment.TickCount + ".exe");
+            try
+            {
+                File.Copy(Application.ExecutablePath, tmp, true);
+                Process.Start(new ProcessStartInfo(tmp, "/cleanup \"" + dir + "\"")
+                {
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                });
+            }
+            catch { }
+
+            return 0;
+        }
+
+        static string FindInstallDir()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(
+                           "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZimCut"))
+                {
+                    if (k != null)
+                    {
+                        string loc = k.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrEmpty(loc)) return loc;
+                    }
+                }
+            }
+            catch { }
+            try { return Path.GetDirectoryName(Application.ExecutablePath); }
+            catch { return null; }
+        }
+
+        static void KillApp()
+        {
+            foreach (Process p in Process.GetProcessesByName("ZimCut"))
+            {
+                try { p.Kill(); p.WaitForExit(3000); }
+                catch { }
+            }
+        }
+
+        static void RemoveAssoc()
+        {
+            RemoveCls(Registry.CurrentUser);
+            RemoveCls(Registry.LocalMachine); // без прав просто не получится — молча идём дальше
+        }
+
+        static void RemoveCls(RegistryKey root)
+        {
+            try
+            {
+                using (RegistryKey cl = root.OpenSubKey("Software\\Classes", true))
+                {
+                    if (cl == null) return;
+                    string[] names = { ".zim", ".zimundo", "ZimCut.Project", "ZimCut.Undo" };
+                    for (int i = 0; i < names.Length; i++)
+                    {
+                        try { cl.DeleteSubKeyTree(names[i], false); }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void RemoveShortcuts()
+        {
+            try
+            {
+                string desk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "ZimCut.lnk");
+                if (File.Exists(desk)) File.Delete(desk);
+
+                string menu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "ZimCut");
+                string lnk = Path.Combine(menu, "ZimCut.lnk");
+                if (File.Exists(lnk)) File.Delete(lnk);
+                if (Directory.Exists(menu)) Directory.Delete(menu, true);
+            }
+            catch { }
+        }
+
+        static void RemoveUninstallKey()
+        {
+            try
+            {
+                Registry.CurrentUser.DeleteSubKeyTree(
+                    "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZimCut", false);
+            }
+            catch { }
+        }
+
+        static void Cleanup(string dir)
+        {
+            Thread.Sleep(700);
+            for (int i = 0; i < 12; i++)
+            {
+                try { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+                catch { }
+                if (!Directory.Exists(dir)) break;
+                Thread.Sleep(400);
+            }
+            // и себя из temp
+            try
+            {
+                Process.Start(new ProcessStartInfo("cmd.exe",
+                    "/c ping -n 2 127.0.0.1 >nul & del \"" + Application.ExecutablePath + "\"")
+                {
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                });
+            }
+            catch { }
+        }
+    }
+}

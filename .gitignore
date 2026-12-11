@@ -1,0 +1,13 @@
+# build output
+build/
+*.class
+ZimCut.jar
+
+# release packaging
+setup/payload.zip
+setup/out/
+setup/zip-src/
+setup/ZimCut-*.zip
+
+# local notes
+HANDOFF.txt
