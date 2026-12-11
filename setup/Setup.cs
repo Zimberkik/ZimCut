@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
@@ -37,6 +38,132 @@ namespace ZimCutSetup
         public const string Version = "1.0.0";
         public const string Author = "Zimberkik";
         public const string Payload = "payload.zip";
+        public const string RegKey = "Software\\ZimSoft\\ZimCut";
+    }
+
+    // ---------- двуязычность ----------
+    static class Lang
+    {
+        public static bool En;
+
+        static readonly Dictionary<string, string> Ru = new Dictionary<string, string>();
+        static readonly Dictionary<string, string> EnDict = new Dictionary<string, string>();
+
+        static Lang()
+        {
+            Ru["window"] = "Установка ZimCut";
+            Ru["subtitle"] = "Видеоредактор  ·  " + P.Version;
+            Ru["where"] = "Куда ставить";
+            Ru["browse"] = "Обзор…";
+            Ru["folderDlg"] = "Папка для ZimCut";
+            Ru["hint"] = "Проекты и рендеры: Видео\\ZimCut — создаются при первом запуске.";
+            Ru["assoc"] = "Ассоциации файлов .zim и .zimundo";
+            Ru["rNone"] = "Не трогать реестр";
+            Ru["rUser"] = "Только для меня (без прав администратора)";
+            Ru["rAll"] = "Для всех пользователей (нужны права администратора)";
+            Ru["cbDesktop"] = "Ярлык на рабочем столе";
+            Ru["cbStart"] = "Ярлык в меню Пуск";
+            Ru["cbLaunch"] = "Запустить ZimCut после установки";
+            Ru["ready"] = "Готов к установке";
+            Ru["install"] = "Установить";
+            Ru["cancel"] = "Отмена";
+            Ru["done"] = "Готово";
+            Ru["copying"] = "Копирую файлы…";
+            Ru["preparing"] = "Подготовка…";
+            Ru["extracting"] = "Распаковка: {0} / {1}";
+            Ru["filesOk"] = "Файлы на месте";
+            Ru["assocStatus"] = "Ассоциации файлов…";
+            Ru["shortcuts"] = "Ярлыки…";
+            Ru["uninstKey"] = "Запись в «Программы и компоненты»…";
+            Ru["statusDone"] = "Готово";
+            Ru["installed"] = "Установлено в {0}";
+            Ru["warnAdmin"] = "Права администратора не получены — ассоциации для всех пользователей не установлены.";
+            Ru["errPayload"] = "В установщике нет данных приложения (payload).";
+            Ru["errWrite"] = "Не удалось записать {0}: {1}";
+            Ru["errFail"] = "Установка не удалась:\n\n{0}";
+            Ru["errTitle"] = "ZimCut";
+            Ru["errDirBad"] = "Укажи нормальную папку установки.";
+            Ru["errDirPath"] = "Некорректный путь.";
+            Ru["errDirRoot"] = "Нельзя ставить прямо в корень диска — создай папку.";
+            Ru["errDirWin"] = "Windows не любит, когда в него что-то ставят. Выбери другую папку.";
+            Ru["shortcutDesc"] = "ZimCut — видеоредактор";
+            Ru["footer"] = "GUI app  ·  MIT License  ·  @" + P.Author;
+
+            EnDict["window"] = "ZimCut Setup";
+            EnDict["subtitle"] = "Video editor  ·  " + P.Version;
+            EnDict["where"] = "Install location";
+            EnDict["browse"] = "Browse…";
+            EnDict["folderDlg"] = "Folder for ZimCut";
+            EnDict["hint"] = "Projects and renders live in Videos\\ZimCut — created on first launch.";
+            EnDict["assoc"] = "File associations for .zim and .zimundo";
+            EnDict["rNone"] = "Don't touch the registry";
+            EnDict["rUser"] = "Current user only (no admin rights)";
+            EnDict["rAll"] = "All users (requires admin rights)";
+            EnDict["cbDesktop"] = "Desktop shortcut";
+            EnDict["cbStart"] = "Start menu shortcut";
+            EnDict["cbLaunch"] = "Launch ZimCut after installation";
+            EnDict["ready"] = "Ready to install";
+            EnDict["install"] = "Install";
+            EnDict["cancel"] = "Cancel";
+            EnDict["done"] = "Done";
+            EnDict["copying"] = "Copying files…";
+            EnDict["preparing"] = "Preparing…";
+            EnDict["extracting"] = "Extracting: {0} / {1}";
+            EnDict["filesOk"] = "Files are in place";
+            EnDict["assocStatus"] = "File associations…";
+            EnDict["shortcuts"] = "Shortcuts…";
+            EnDict["uninstKey"] = "Registering in Programs and Features…";
+            EnDict["statusDone"] = "Done";
+            EnDict["installed"] = "Installed to {0}";
+            EnDict["warnAdmin"] = "Administrator rights were not granted — associations for all users were not installed.";
+            EnDict["errPayload"] = "The installer has no application data (payload).";
+            EnDict["errWrite"] = "Could not write {0}: {1}";
+            EnDict["errFail"] = "Installation failed:\n\n{0}";
+            EnDict["errTitle"] = "ZimCut";
+            EnDict["errDirBad"] = "Choose a valid install folder.";
+            EnDict["errDirPath"] = "Invalid path.";
+            EnDict["errDirRoot"] = "Can't install into the drive root — create a folder.";
+            EnDict["errDirWin"] = "Windows doesn't like things installed inside it. Pick another folder.";
+            EnDict["shortcutDesc"] = "ZimCut — video editor";
+            EnDict["footer"] = "GUI app  ·  MIT License  ·  @" + P.Author;
+        }
+
+        public static string T(string key)
+        {
+            Dictionary<string, string> d = En ? EnDict : Ru;
+            string v;
+            return d.TryGetValue(key, out v) ? v : key;
+        }
+
+        public static string F(string key, params object[] args)
+        {
+            return string.Format(T(key), args);
+        }
+
+        public static void Load()
+        {
+            string v = null;
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(P.RegKey))
+                    if (k != null) v = k.GetValue("Lang") as string;
+            }
+            catch { }
+
+            if (v == "en") En = true;
+            else if (v == "ru") En = false;
+            else En = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "ru";
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(P.RegKey))
+                    k.SetValue("Lang", En ? "en" : "ru", RegistryValueKind.String);
+            }
+            catch { }
+        }
     }
 
     // ---------- плоская кнопка ----------
@@ -188,7 +315,7 @@ namespace ZimCutSetup
         static void Extract(string dir, Action<double> progress, Action<string> status)
         {
             Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(P.Payload);
-            if (s == null) throw new Exception("В установщике нет данных приложения (payload).");
+            if (s == null) throw new Exception(Lang.T("errPayload"));
 
             using (s)
             using (ZipArchive zip = new ZipArchive(s, ZipArchiveMode.Read))
@@ -205,12 +332,12 @@ namespace ZimCutSetup
                     if (!string.IsNullOrEmpty(d) && !Directory.Exists(d)) Directory.CreateDirectory(d);
                     if (e.Length == 0 && rel.EndsWith(".empty")) continue;
                     try { e.ExtractToFile(dest, true); }
-                    catch (Exception ex) { throw new Exception("Не удалось записать " + dest + ": " + ex.Message); }
+                    catch (Exception ex) { throw new Exception(Lang.F("errWrite", dest, ex.Message)); }
 
                     if (progress != null && (i % 2 == 0 || i == total))
                         progress(0.03 + 0.72 * i / total);
                     if (status != null && (i % 20 == 0 || i == total))
-                        status("Распаковка: " + i + " / " + total);
+                        status(Lang.F("extracting", i, total));
                 }
             }
         }
@@ -227,7 +354,7 @@ namespace ZimCutSetup
                 st.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { target });
                 st.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { work });
                 st.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { icon });
-                st.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { "ZimCut — видеоредактор" });
+                st.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { Lang.T("shortcutDesc") });
                 st.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
             }
             catch { }
@@ -289,7 +416,7 @@ namespace ZimCutSetup
             string warning = null;
             dir = Path.GetFullPath(dir);
             if (progress != null) progress(0.01);
-            if (status != null) status("Подготовка…");
+            if (status != null) status(Lang.T("preparing"));
 
             KillApp();
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
@@ -299,12 +426,12 @@ namespace ZimCutSetup
             WriteFfmpegPath(dir);
 
             if (progress != null) progress(0.80);
-            if (status != null) status("Файлы на месте");
+            if (status != null) status(Lang.T("filesOk"));
 
             // ассоциации
             if (mode == "user" || mode == "all")
             {
-                if (status != null) status("Ассоциации файлов…");
+                if (status != null) status(Lang.T("assocStatus"));
                 if (mode == "user")
                 {
                     Assoc.Write(Registry.CurrentUser, dir);
@@ -312,7 +439,7 @@ namespace ZimCutSetup
                 else
                 {
                     if (!ElevateAssoc(dir))
-                        warning = "Права администратора не получены — ассоциации для всех пользователей не установлены.";
+                        warning = Lang.T("warnAdmin");
                     else
                         warning = null;
                 }
@@ -324,7 +451,7 @@ namespace ZimCutSetup
             }
 
             if (progress != null) progress(0.90);
-            if (status != null) status("Ярлыки…");
+            if (status != null) status(Lang.T("shortcuts"));
 
             string exe = Path.Combine(dir, "ZimCut.exe");
             if (desktop)
@@ -337,10 +464,10 @@ namespace ZimCutSetup
                 MakeShortcut(Path.Combine(menu, "ZimCut.lnk"), exe, dir, exe);
             }
 
-            if (status != null) status("Запись в «Программы и компоненты»…");
+            if (status != null) status(Lang.T("uninstKey"));
             WriteUninstall(dir, (long)(DirSize(dir) * 1.08)); // кластеры и мелочь сверху
             if (progress != null) progress(1.0);
-            if (status != null) status("Готово");
+            if (status != null) status(Lang.T("statusDone"));
             return warning;
         }
     }
@@ -352,8 +479,8 @@ namespace ZimCutSetup
         RadioButton rNone, rUser, rAll;
         CheckBox cbDesktop, cbStart, cbLaunch;
         FlatBtn btnInstall, btnBrowse, btnCancel;
+        Label lSub, lWhere, lHint, lAssoc, lStatus, lRu, lEn, lPlate;
         Bar bar;
-        Label status;
         bool finished, busy;
         const int WM_NCLBUTTONDOWN = 0xA1, HTCAPTION = 0x2;
 
@@ -362,7 +489,7 @@ namespace ZimCutSetup
 
         public SetupForm()
         {
-            Text = "ZimCut Setup";
+            Text = Lang.T("window");
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(800, 626);
@@ -376,6 +503,7 @@ namespace ZimCutSetup
             BuildHeader();
             BuildBody();
             BuildFooter();
+            ApplyLang();
         }
 
         // --- шапка ---
@@ -406,12 +534,19 @@ namespace ZimCutSetup
             t.MouseDown += Drag;
             header.Controls.Add(t);
 
-            Label sub = new Label();
-            sub.Text = "Видеоредактор  ·  " + P.Version;
-            sub.ForeColor = C.Muted;
-            sub.SetBounds(103, 58, 400, 22);
-            sub.MouseDown += Drag;
-            header.Controls.Add(sub);
+            lSub = new Label();
+            lSub.ForeColor = C.Muted;
+            lSub.SetBounds(103, 58, 420, 22);
+            lSub.MouseDown += Drag;
+            header.Controls.Add(lSub);
+
+            // переключатель языка
+            lRu = LangLabel("RU", 674);
+            lEn = LangLabel("EN", 714);
+            lRu.Click += delegate { SetLang(false); };
+            lEn.Click += delegate { SetLang(true); };
+            header.Controls.Add(lRu);
+            header.Controls.Add(lEn);
 
             Label x = new Label();
             x.Text = "X";
@@ -426,6 +561,53 @@ namespace ZimCutSetup
             header.Controls.Add(x);
         }
 
+        Label LangLabel(string text, int x)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            l.TextAlign = ContentAlignment.MiddleCenter;
+            l.SetBounds(x, 12, 36, 26);
+            l.Cursor = Cursors.Hand;
+            return l;
+        }
+
+        void SetLang(bool en)
+        {
+            if (busy || finished || Lang.En == en) return;
+            Lang.En = en;
+            Lang.Save();
+            ApplyLang();
+        }
+
+        void ApplyLang()
+        {
+            Text = Lang.T("window");
+            lSub.Text = Lang.T("subtitle");
+            lWhere.Text = Lang.T("where");
+            lHint.Text = Lang.T("hint");
+            lAssoc.Text = Lang.T("assoc");
+            rNone.Text = Lang.T("rNone");
+            rUser.Text = Lang.T("rUser");
+            rAll.Text = Lang.T("rAll");
+            cbDesktop.Text = Lang.T("cbDesktop");
+            cbStart.Text = Lang.T("cbStart");
+            cbLaunch.Text = Lang.T("cbLaunch");
+            btnBrowse.Text = Lang.T("browse");
+            btnInstall.Text = finished ? Lang.T("done") : Lang.T("install");
+            btnCancel.Text = Lang.T("cancel");
+            lPlate.Text = Lang.T("footer");
+
+            if (!busy && !finished)
+            {
+                lStatus.ForeColor = C.Muted;
+                lStatus.Text = Lang.T("ready");
+            }
+
+            lRu.ForeColor = Lang.En ? C.Muted : C.Green;
+            lEn.ForeColor = Lang.En ? C.Green : C.Muted;
+        }
+
         void Drag(object s, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
@@ -438,7 +620,7 @@ namespace ZimCutSetup
         {
             int L = 36;
 
-            AddLabel("Куда ставить", L, 116, 10.5f, FontStyle.Bold, C.Text);
+            lWhere = AddLabel("", L, 116, 10.5f, FontStyle.Bold, C.Text);
 
             dirBox = new TextBox();
             dirBox.SetBounds(L, 146, 590, 32);
@@ -450,47 +632,44 @@ namespace ZimCutSetup
             Controls.Add(dirBox);
 
             btnBrowse = new FlatBtn();
-            btnBrowse.Text = "Обзор…";
             btnBrowse.SetBounds(L + 600, 144, 128, 34);
             btnBrowse.Font = new Font("Segoe UI", 9.5f);
             btnBrowse.Click += delegate
             {
                 using (FolderBrowserDialog d = new FolderBrowserDialog())
                 {
-                    d.Description = "Папка для ZimCut";
+                    d.Description = Lang.T("folderDlg");
                     d.SelectedPath = SafeDir();
                     if (d.ShowDialog(this) == DialogResult.OK) dirBox.Text = Path.Combine(d.SelectedPath, "ZimCut");
                 }
             };
             Controls.Add(btnBrowse);
 
-            AddLabel("Проекты и рендеры: Видео\\ZimCut — создаются при первом запуске.",
-                     L, 184, 8.7f, FontStyle.Regular, C.Muted);
+            lHint = AddLabel("", L, 184, 8.7f, FontStyle.Regular, C.Muted);
 
             Separator(L, 214);
 
-            AddLabel("Ассоциации файлов .zim и .zimundo", L, 228, 10.5f, FontStyle.Bold, C.Text);
+            lAssoc = AddLabel("", L, 228, 10.5f, FontStyle.Bold, C.Text);
 
-            rNone = AddRadio("Не трогать реестр", L, 258, true);
-            rUser = AddRadio("Только для меня (без прав администратора)", L, 288, false);
-            rAll = AddRadio("Для всех пользователей (нужны права администратора)", L, 318, false);
+            rNone = AddRadio("", L, 258, true);
+            rUser = AddRadio("", L, 288, false);
+            rAll = AddRadio("", L, 318, false);
 
             Separator(L, 356);
 
-            cbDesktop = AddCheck("Ярлык на рабочем столе", L, 372, true);
-            cbStart = AddCheck("Ярлык в меню Пуск", L, 400, true);
-            cbLaunch = AddCheck("Запустить ZimCut после установки", L, 428, true);
+            cbDesktop = AddCheck("", L, 372, true);
+            cbStart = AddCheck("", L, 400, true);
+            cbLaunch = AddCheck("", L, 428, true);
 
             bar = new Bar();
             bar.SetBounds(L, 474, 728, 8);
             Controls.Add(bar);
 
-            status = AddLabel("Готов к установке", L, 490, 9f, FontStyle.Regular, C.Muted);
-            status.AutoEllipsis = true;
-            status.SetBounds(L, 490, 728, 22);
+            lStatus = AddLabel("", L, 490, 9f, FontStyle.Regular, C.Muted);
+            lStatus.AutoEllipsis = true;
+            lStatus.SetBounds(L, 490, 728, 22);
 
             btnInstall = new FlatBtn();
-            btnInstall.Text = "Установить";
             btnInstall.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
             btnInstall.BaseColor = C.Green;
             btnInstall.HotColor = C.GreenHot;
@@ -501,7 +680,6 @@ namespace ZimCutSetup
             Controls.Add(btnInstall);
 
             btnCancel = new FlatBtn();
-            btnCancel.Text = "Отмена";
             btnCancel.SetBounds(L + 588, 526, 140, 46);
             btnCancel.Click += delegate { if (!busy) Close(); };
             Controls.Add(btnCancel);
@@ -509,12 +687,11 @@ namespace ZimCutSetup
 
         void BuildFooter()
         {
-            Label plate = new Label();
-            plate.Text = "GUI app  ·  MIT License  ·  @" + P.Author;
-            plate.ForeColor = Color.FromArgb(139, 145, 155);
-            plate.Font = new Font("Segoe UI", 8.3f);
-            plate.SetBounds(36, ClientSize.Height - 30, 400, 20);
-            Controls.Add(plate);
+            lPlate = new Label();
+            lPlate.ForeColor = Color.FromArgb(139, 145, 155);
+            lPlate.Font = new Font("Segoe UI", 8.3f);
+            lPlate.SetBounds(36, ClientSize.Height - 30, 400, 20);
+            Controls.Add(lPlate);
 
             Label made = new Label();
             made.Text = "© 2026 ZimSoft";
@@ -589,14 +766,14 @@ namespace ZimCutSetup
             string err;
             if (!ValidateDir(dir, out err))
             {
-                MessageBox.Show(this, err, "ZimCut", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, err, Lang.T("errTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             string mode = rAll.Checked ? "all" : (rUser.Checked ? "user" : "none");
             SetBusy(true);
             bar.Value = 0;
-            status.Text = "Копирую файлы…";
+            lStatus.Text = Lang.T("copying");
 
             Thread th = new Thread(delegate()
             {
@@ -604,25 +781,27 @@ namespace ZimCutSetup
                 {
                     string warn = Installer.Run(dir, mode, cbDesktop.Checked, cbStart.Checked,
                         delegate(double v) { Ui(delegate { bar.Value = v; }); },
-                        delegate(string s) { Ui(delegate { status.Text = s; }); });
+                        delegate(string s) { Ui(delegate { lStatus.Text = s; }); });
 
                     Ui(delegate
                     {
                         finished = true;
                         busy = false;
-                        btnInstall.Text = "Готово";
+                        btnInstall.Text = Lang.T("done");
                         btnCancel.Visible = false;
                         bar.Value = 1;
                         rNone.Enabled = rUser.Enabled = rAll.Enabled = false;
                         dirBox.Enabled = false;
                         btnBrowse.Enabled = false;
                         cbDesktop.Enabled = cbStart.Enabled = false;
+                        lRu.ForeColor = lEn.ForeColor = C.Muted;
+                        lRu.Cursor = lEn.Cursor = Cursors.Default;
                         if (warn != null)
                         {
-                            status.ForeColor = C.Red;
-                            status.Text = warn;
+                            lStatus.ForeColor = C.Red;
+                            lStatus.Text = warn;
                         }
-                        else status.Text = "Установлено в " + dir;
+                        else lStatus.Text = Lang.F("installed", dir);
                         cbLaunch.Enabled = false;
                         if (cbLaunch.Checked && warn == null)
                         {
@@ -637,9 +816,9 @@ namespace ZimCutSetup
                     {
                         busy = false;
                         btnInstall.Enabled = true;
-                        status.ForeColor = C.Red;
-                        status.Text = "Ошибка: " + ex.Message;
-                        MessageBox.Show(this, "Установка не удалась:\n\n" + ex.Message, "ZimCut",
+                        lStatus.ForeColor = C.Red;
+                        lStatus.Text = Lang.F("errFail", ex.Message).Replace("\n\n", " ");
+                        MessageBox.Show(this, Lang.F("errFail", ex.Message), Lang.T("errTitle"),
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
                     });
                 }
@@ -656,7 +835,7 @@ namespace ZimCutSetup
             dirBox.Enabled = !b;
             rNone.Enabled = rUser.Enabled = rAll.Enabled = !b;
             cbDesktop.Enabled = cbStart.Enabled = cbLaunch.Enabled = !b;
-            status.ForeColor = C.Muted;
+            lStatus.ForeColor = C.Muted;
         }
 
         static bool ValidateDir(string dir, out string err)
@@ -664,23 +843,23 @@ namespace ZimCutSetup
             err = null;
             if (dir.Length < 3 || dir.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
             {
-                err = "Укажи нормальную папку установки.";
+                err = Lang.T("errDirBad");
                 return false;
             }
             string full;
             try { full = Path.GetFullPath(dir); }
-            catch { err = "Некорректный путь."; return false; }
+            catch { err = Lang.T("errDirPath"); return false; }
 
             string root = Path.GetPathRoot(full);
             if (full.TrimEnd('\\').Length <= root.TrimEnd('\\').Length)
             {
-                err = "Нельзя ставить прямо в корень диска — создай папку.";
+                err = Lang.T("errDirRoot");
                 return false;
             }
             string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             if (full.StartsWith(win, StringComparison.OrdinalIgnoreCase))
             {
-                err = "Windows не любит, когда в него что-то ставят. Выбери другую папку.";
+                err = Lang.T("errDirWin");
                 return false;
             }
             return true;
@@ -717,6 +896,8 @@ namespace ZimCutSetup
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            Lang.Load();
 
             if (args.Length >= 2 && args[0] == "/assoc-machine")
             {
