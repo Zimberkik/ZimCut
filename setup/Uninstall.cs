@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Windows.Forms;
@@ -7,6 +8,31 @@ using Microsoft.Win32;
 
 namespace ZimCutSetup
 {
+    static class ULang
+    {
+        public static bool En;
+
+        public static void Load()
+        {
+            string v = null;
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey("Software\\ZimSoft\\ZimCut"))
+                    if (k != null) v = k.GetValue("Lang") as string;
+            }
+            catch { }
+
+            if (v == "en") En = true;
+            else if (v == "ru") En = false;
+            else En = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "ru";
+        }
+
+        public static string T(string ru, string en)
+        {
+            return En ? en : ru;
+        }
+    }
+
     static class Program
     {
         [STAThread]
@@ -22,17 +48,24 @@ namespace ZimCutSetup
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            ULang.Load();
+
             string dir = FindInstallDir();
             if (dir == null || !Directory.Exists(dir))
             {
-                MessageBox.Show("Не нашёл папку установки ZimCut.\nУдалить можно вручную — просто сотри папку.",
-                        "ZimCut", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(
+                    ULang.T("Не нашёл папку установки ZimCut.\nУдалить можно вручную — просто сотри папку.",
+                            "Couldn't find the ZimCut install folder.\nYou can remove it manually — just delete the folder."),
+                    "ZimCut", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 1;
             }
 
             DialogResult r = MessageBox.Show(
-                "Удалить ZimCut?\n\n" + dir + "\n\nПроекты, рендеры и настройки в «Видео\\ZimCut» и %APPDATA%\\ZimCut останутся на месте.",
-                "Удаление ZimCut", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                ULang.T(
+                    "Удалить ZimCut?\n\n" + dir + "\n\nПроекты, рендеры и настройки в «Видео\\ZimCut» и %APPDATA%\\ZimCut останутся на месте.",
+                    "Uninstall ZimCut?\n\n" + dir + "\n\nProjects, renders and settings in Videos\\ZimCut and %APPDATA%\\ZimCut will be kept."),
+                ULang.T("Удаление ZimCut", "Uninstall ZimCut"),
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (r != DialogResult.Yes) return 0;
 
             try { KillApp(); } catch { }
