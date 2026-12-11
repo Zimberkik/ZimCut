@@ -6978,9 +6978,12 @@ public class ZimCut extends JFrame {
         cmd.add("2");
         // пишем во временный файл: готовым часть становится только после удачного закрытия mp4
         File tmpPart = new File(part.getParentFile(), part.getName() + ".tmp.mp4");
+        cmd.add("-progress");
+        cmd.add("pipe:1");
+        cmd.add("-nostats");
         cmd.add(tmpPart.getAbsolutePath());
 
-        String err = runFfmpeg(cmd);
+        String err = runFfmpegPartProgress(cmd, len, i + 1, clips.size());
         if (err != null || !tmpPart.isFile()) {
             tmpPart.delete();
             return null;
@@ -7888,6 +7891,84 @@ public class ZimCut extends JFrame {
         }
     }
 
+    // рендер одной части с прогрессом: процент блока показываем, только если
+    // блок рендерится дольше минуты (короткие блоки не мигают цифрами)
+    private String runFfmpegPartProgress(List<String> cmd, double total, int pn, int pall) {
+        try {
+            if (renderCanceled) return "cancelled";
+            final int session = renderSession;
+            ProcessBuilder pb = new ProcessBuilder(withThreadLimit(cmd));
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            renderProc = p;
+            bakeProc = p;
+
+            long partStart = System.currentTimeMillis();
+            StringBuilder log = new StringBuilder();
+            double lastUs = -1;
+            long lastMove = System.currentTimeMillis();
+            try (BufferedReader r = new BufferedReader(
+                    new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (renderCanceled) {
+                        try {
+                            p.destroyForcibly();
+                        } catch (Exception ignored) {
+                        }
+                        break;
+                    }
+                    if (System.currentTimeMillis() - lastMove > 180000) {
+                        try {
+                            p.destroyForcibly();
+                        } catch (Exception ignored) {
+                        }
+                        return "stalled at " + fmtDur(lastUs / 1000000.0) + "\n"
+                                + T("Render stalled: ffmpeg produced no frames for 3 minutes. The seek to this point in the source file hangs — try trimming that clip or re-exporting the source.",
+                                "Рендер завис: ffmpeg 3 минуты не выдавал кадры. Зависает переход к этому месту исходника — попробуй подрезать этот блок или пересоздать исходник.");
+                    }
+                    log.append(line).append('\n');
+                    if (log.length() > 6000) {
+                        log.delete(0, log.length() - 6000);
+                    }
+                    int k = line.indexOf("out_time_us=");
+                    if (k >= 0 && total > 0) {
+                        try {
+                            double us = Double.parseDouble(line.substring(k + 12).trim());
+                            if (us > lastUs + 1000) {
+                                lastUs = us;
+                                lastMove = System.currentTimeMillis();
+                            }
+                            double frac = Math.min(0.99, us / 1000000.0 / total);
+                            if (System.currentTimeMillis() - partStart >= 60000) {
+                                final int bpct = (int) Math.round(frac * 100);
+                                final int allPct = (int) Math.round(((pn - 1) + frac) / Math.max(1, pall) * 100);
+                                SwingUtilities.invokeLater(() -> {
+                                    if (session != renderSession || renderCanceled || !rendering) return;
+                                    if (exportProgress != null) exportProgress.setValue(Math.min(99, allPct));
+                                    if (exportStatus != null) {
+                                        exportStatus.setForeground(GREEN);
+                                        exportStatus.setText(T("Part 1: ", "Часть 1: ") + pn + "/" + pall + " — " + bpct + "%");
+                                    }
+                                });
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+
+            int code = p.waitFor();
+            renderProc = null;
+            bakeProc = null;
+            if (renderCanceled) return "cancelled";
+            if (code != 0) return "code " + code + "\n" + log;
+            return null;
+        } catch (Exception e) {
+            return e.getMessage() == null ? e.toString() : e.getMessage();
+        }
+    }
+
     private String fmtNum(double v) {
         return String.format(Locale.US, "%.3f", v);
     }
@@ -8105,7 +8186,9 @@ public class ZimCut extends JFrame {
 
         guideSection(sb, T("TIMELINE", "ТАЙМЛАЙН"), new String[]{
                 T("Click the ruler to jump, Ctrl + wheel zooms; the right tick is the end of the project.",
-                        "Клик по линейке — перескок, Ctrl + колесо — зум; засечка справа — конец проекта.")
+                        "Клик по линейке — перескок, Ctrl + колесо — зум; засечка справа — конец проекта."),
+                T("Time marks inside a block thin out at a small zoom: on a long block the labels never overlap.",
+                        "Метки времени внутри блока при мелком масштабе прореживаются: на длинном блоке подписи не наезжают друг на друга.")
         });
 
         guideSection(sb, T("PROJECT", "ПРОЕКТ"), new String[]{
@@ -8168,6 +8251,8 @@ public class ZimCut extends JFrame {
                         "Формат, кодек, FPS, разрешение, качество и битрейт идут в файл; «Оригинал» берёт значения исходника."),
                 T("Two stages: «Part 1: 3/26» renders block by block, «Part 2: 45%» is the final pass with overlays and sound. Unchanged blocks come from the cache.",
                         "Два этапа: «Часть 1: 3/26» — блоки по очереди, «Часть 2: 45%» — финальный проход с наложениями и звуком. Неизменённые блоки берутся из кэша."),
+                T("A block that renders longer than a minute shows its own percentage («Part 1: 3/26 — 47%»); the next block starts counting from scratch.",
+                        "Блок, который рендерится дольше минуты, показывает свой процент («Часть 1: 3/26 — 47%»); на следующем блоке счёт начинается заново."),
                 T("Audio longer than video — black padding, the sound is never cut. You can keep working while it renders.",
                         "Аудио длиннее видео — чёрные кадры, звук не режется. Пока идёт рендер, можно работать."),
                 T("After a successful render «Render» goes off — reopen the window for another one. Files are video 1, video 2…; «Open folder» selects the last one.",
@@ -12342,7 +12427,9 @@ public class ZimCut extends JFrame {
         for (double s : steps) {
             if (raw <= s) return s;
         }
-        return 60;
+        // длинный блок при мелком масштабе: шаг кратным минуте, иначе подписи
+        // времени лезут друг на друга (было жёстко 60 с)
+        return Math.ceil(raw / 60.0) * 60.0;
     }
 
     private Snapshot snapshot() {
@@ -14979,14 +15066,30 @@ public class ZimCut extends JFrame {
                         int steps = (int) Math.floor((dur - 0.0001) / tickStep);
 
                         g2.setFont(new Font("Segoe UI", Font.PLAIN, 9));
+                        FontMetrics tfm = g2.getFontMetrics();
+                        // подписи прореживаем, чтобы не наезжали друг на друга:
+                        // при мелком масштабе метка занимает больше места, чем шаг
+                        int every = 1;
+                        if (steps > 1) {
+                            String sample = fmtStep(startAbs + steps * tickStep, tickStep);
+                            int lwMax = tfm.stringWidth(sample) + 8;
+                            double tickPx = tickStep * pxPerSec;
+                            if (tickPx > 0) every = Math.max(1, (int) Math.ceil(lwMax / tickPx));
+                        }
+                        int lastRight = Integer.MIN_VALUE / 2;
                         for (int k = 1; k <= steps; k++) {
                             double tt = k * tickStep;
                             int tx = xOf(startAbs + tt, w);
                             if (tx < 15 || tx > w - 2) continue;
                             g2.setColor(new Color(255, 255, 255, 80));
                             g2.drawLine(tx, h - 16, tx, h - 10);
+                            if (k % every != 0) continue;
+                            String lbl = fmtStep(startAbs + tt, tickStep);
+                            int lw = tfm.stringWidth(lbl);
+                            if (tx + 2 < lastRight + 6) continue;   // страховка от наезда
                             g2.setColor(new Color(0xDD, 0xE3, 0xEC));
-                            g2.drawString(fmtStep(startAbs + tt, tickStep), tx + 2, h - 17);
+                            g2.drawString(lbl, tx + 2, h - 17);
+                            lastRight = tx + 2 + lw;
                         }
                     }
 
