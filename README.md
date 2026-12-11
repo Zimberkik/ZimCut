@@ -1,3 +1,5 @@
+<p align="center"><img src="banner.png" alt="ZimCut" width="100%"></p>
+
 # ZimCut 1.0.0
 
 **A tiny video editor for simple cutting: video, audio, overlay and timeline.**
