@@ -1,6 +1,6 @@
 <p align="center"><img src="banner.png" alt="ZimCut" width="100%"></p>
 
-# ZimCut 1.0.0
+# ZimCut 1.0.1
 
 **A tiny video editor for simple cutting: video, audio, overlay and timeline.**
 **Видеоредактор для простого монтажа: видео, аудио, наложение и таймлайн.**
@@ -22,9 +22,9 @@ EPIC, TEXT), microphone recording, cover, 50-step undo, autosave, two-stage cach
 
 ### Installation
 
-**Option 1 — installer (ZimCut-Setup-1.0.0.exe)**
+**Option 1 — installer (ZimCut-Setup-1.0.1.exe)**
 
-1. Run `ZimCut-Setup-1.0.0.exe`.
+1. Run `ZimCut-Setup-1.0.1.exe`.
 2. Pick the install folder (default `%LOCALAPPDATA%\Programs\ZimCut`, changeable).
 3. Choose file associations:
    - **None** — nothing is written to the registry;
@@ -88,9 +88,9 @@ ZimCut — маленький, но серьёзный видеоредакто�
 
 ### Установка
 
-**Вариант 1 — установщик (ZimCut-Setup-1.0.0.exe)**
+**Вариант 1 — установщик (ZimCut-Setup-1.0.1.exe)**
 
-1. Запусти `ZimCut-Setup-1.0.0.exe`.
+1. Запусти `ZimCut-Setup-1.0.1.exe`.
 2. Укажи папку установки (по умолчанию `%LOCALAPPDATA%\Programs\ZimCut`, можно поменять).
 3. Выбери ассоциации файлов:
    - **Без** — ничего не пишем в реестр;

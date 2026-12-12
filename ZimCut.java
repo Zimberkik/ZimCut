@@ -25,6 +25,8 @@ import java.awt.geom.AffineTransform;
 import java.awt.geom.Point2D;
 import java.awt.image.BufferedImage;
 import java.io.BufferedReader;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -542,6 +544,13 @@ public class ZimCut extends JFrame {
                 clip.cropY = cropY;
                 clip.cropW = cropW;
                 clip.cropH = cropH;
+                // свап-обрезка тоже считается резом: «Звук In / Звук Out» снимаем целиком
+                if (cropW < 0.999 || cropH < 0.999 || cropX > 0.001 || cropY > 0.001) {
+                    clip.fadeInApplied = 0;
+                    clip.fadeOutApplied = 0;
+                    clip.audioInApplied = 0;
+                    clip.audioOutApplied = 0;
+                }
             } else if (text != null) {
                 text.cropX = cropX;
                 text.cropY = cropY;
@@ -552,6 +561,23 @@ public class ZimCut extends JFrame {
     }
 
     public static void main(String[] args) {
+        // любая необработанная ошибка (в т.ч. в EDT) — в debug.log, чтобы не терялась в пустом javaw
+        Thread.setDefaultUncaughtExceptionHandler((t, ex) -> {
+            try {
+                File dir = new File(DIR_CONFIG);
+                dir.mkdirs();
+                File f = new File(dir, "debug.log");
+                StringWriter sw = new StringWriter();
+                ex.printStackTrace(new PrintWriter(sw));
+                Files.writeString(f.toPath(),
+                        new java.text.SimpleDateFormat("dd.MM HH:mm:ss").format(new java.util.Date())
+                                + "  EXCEPTION in " + t.getName() + ": " + sw + "\n",
+                        StandardCharsets.UTF_8,
+                        java.nio.file.StandardOpenOption.CREATE,
+                        java.nio.file.StandardOpenOption.APPEND);
+            } catch (Exception ignored) {
+            }
+        });
         ensureDirs();
         migrateOldLayout();
         migrateToVideos();
@@ -2285,7 +2311,8 @@ public class ZimCut extends JFrame {
         c.cropW = s.cropW;
         c.cropH = s.cropH;
         c.thumb = s.thumb;
-        c.thumbTried = s.thumbTried;
+        // нет картинки — нет и отметки «пробовали»: иначе блок навсегда остаётся без иконки
+        c.thumbTried = s.thumb != null && s.thumbTried;
         c.freePos = false;
         c.pos = -1;
         c.headGap = 0;
@@ -6278,7 +6305,10 @@ public class ZimCut extends JFrame {
             SwingUtilities.invokeLater(() -> {
                 if (session != renderSession) return;   // это старый рендер — UI не трогаем
                 rendering = false;
-                setUiBlocked(exportShowing);   // окно экспорта ещё открыто — проект остаётся заблокированным
+                // рендер закончился — проект больше не блокируем: иначе окно экспорта,
+                // оставленное открытым, глушит мышку и сохранение насовсем
+                setUiBlocked(false);
+                if (exportDialog != null && exportDialog.isShowing()) exportDialog.toFront();
                 exportOkBtn.setText(T("Render", "Рендер"));
                 if (exportOpenBtn != null) exportOpenBtn.setEnabled(true);
                 setFieldsEnabled(true);
@@ -6652,6 +6682,7 @@ public class ZimCut extends JFrame {
         for (int i = 0; i < clips.size(); i++) sb.append(partKey(clips, i, rs)).append(';');
         for (Clip c : audio) {
             sb.append(c.file == null ? "" : c.file.getAbsolutePath()).append('|')
+                    .append(c.start).append('|').append(c.end).append('|')
                     .append(c.srcStart).append('|').append(c.srcEnd).append('|')
                     .append(c.headGap).append('|').append(c.audioInApplied).append('|')
                     .append(c.audioOutApplied).append('|').append(c.audioOff).append('|')
@@ -6698,6 +6729,7 @@ public class ZimCut extends JFrame {
         sb.append(c.file == null ? "" : c.file.getAbsolutePath()).append('|')
                 .append(c.file == null ? 0 : c.file.length()).append('|')
                 .append(c.file == null ? 0 : c.file.lastModified()).append('|')
+                .append(c.start).append('|')
                 .append(c.srcStart).append('|').append(c.srcEnd).append('|')
                 .append(c.photo).append('|').append(c.audioOff).append('|')
                 .append(c.fadeInApplied).append('|').append(c.fadeOutApplied).append('|')
@@ -6772,6 +6804,20 @@ public class ZimCut extends JFrame {
                 && !c.srcFile.equals(c.file);
     }
 
+    // смещение чтения ВНУТРИ файла блока: у испечённого файла своя координата
+    // (0 = начало блока, обрезка слева сдвигает c.start), у обычного — координата исходника
+    private double clipFileOffset(Clip c) {
+        if (c == null) return 0;
+        return isBaked(c) ? Math.max(0, c.start) : Math.max(0, c.srcStart);
+    }
+
+    // отступ ВНУТРИ ФАЙЛА для звукового блока (дорожка звука)
+    // превью (wavFor) и рендер ОБЯЗАНЫ брать одно и то же — иначе звук в рендере
+    // играет не с того места, что в пректе
+    private double audioFileOffset(Clip c) {
+        return c == null ? 0 : Math.max(0, c.start);
+    }
+
     private File renderPart(List<Clip> clips, int i, RenderSettings rs, String dir, List<File> segTemps) {
         Clip c = clips.get(i);
         double len = Math.max(MIN_CLIP, c.len());
@@ -6802,7 +6848,13 @@ public class ZimCut extends JFrame {
             if (hasA) {
                 if (isBaked(c)) {
                     double fileDur = probeDuration(c.file, dir);
-                    double dur = fileDur > 0 ? Math.min(len, fileDur) : len;
+                    double off = clipFileOffset(c);
+                    if (fileDur > 0 && off > fileDur - MIN_CLIP) off = Math.max(0, fileDur - MIN_CLIP);
+                    double dur = fileDur > 0 ? Math.min(len, Math.max(MIN_CLIP, fileDur - off)) : len;
+                    if (off > 0.0001) {
+                        cmd.add("-ss");
+                        cmd.add(fmtNum(off));
+                    }
                     cmd.add("-t");
                     cmd.add(fmtNum(Math.max(MIN_CLIP, dur)));
                 } else {
@@ -6827,10 +6879,16 @@ public class ZimCut extends JFrame {
             vI = 0;
             aI = 1;
         } else if (isBaked(c)) {
-            // испечённый файл начинается с начала блока: берём его с нуля,
-            // иначе seek по координатам исходника уезжает в пустоту и хвост фризит
+            // испечённый файл читаем от начала БЛОКА: c.start — смещение внутри него
+            // (после реза/обрезки), иначе блок снова стартует с самого начала
             double fileDur = probeDuration(src, dir);
-            double dur = fileDur > 0 ? Math.min(len, fileDur) : len;
+            double off = clipFileOffset(c);
+            if (fileDur > 0 && off > fileDur - MIN_CLIP) off = Math.max(0, fileDur - MIN_CLIP);
+            double dur = fileDur > 0 ? Math.min(len, Math.max(MIN_CLIP, fileDur - off)) : len;
+            if (off > 0.0001) {
+                cmd.add("-ss");
+                cmd.add(fmtNum(off));
+            }
             cmd.add("-t");
             cmd.add(fmtNum(Math.max(MIN_CLIP, dur)));
             cmd.add("-i");
@@ -7468,19 +7526,13 @@ public class ZimCut extends JFrame {
             if (aStart >= total - 0.001) continue;
             if (!hasStream(c.file, dir, "a")) continue;
 
-            double s0;
-            double dur;
-            if (isBaked(c)) {
-                // испечённый файл — с начала блока (координаты исходника не годятся)
-                s0 = 0;
-                double fileDur = probeDuration(c.file, dir);
-                dur = Math.max(MIN_CLIP, Math.min(fileDur > 0 ? Math.min(aLen, fileDur) : aLen,
-                        total - aStart));
-            } else {
-                s0 = Math.max(0, c.srcStart);
-                double s1 = c.srcEnd > s0 ? c.srcEnd : s0 + aLen;
-                dur = Math.max(MIN_CLIP, Math.min(s1 - s0, total - aStart));
-            }
+            // ВАЖНО: у звуковых блоков смещение В САМОМ ФАЙЛЕ — это c.start
+            // (именно так режет превью в wavFor). Раньше рендер брал srcStart —
+            // из-за этого обрезка не применялась и звук играл с начала исходника
+            double s0 = audioFileOffset(c);
+            double fileDur = probeDuration(c.file, dir);
+            double avail = fileDur > 0 ? Math.max(0, fileDur - s0) : aLen;
+            double dur = Math.max(MIN_CLIP, Math.min(Math.min(aLen, avail), total - aStart));
 
             cmd.add("-ss");
             cmd.add(fmtNum(s0));
@@ -7508,6 +7560,9 @@ public class ZimCut extends JFrame {
                     .append(",atrim=0:").append(fmtNum(total));
             filters.add("[" + ai + ":a]" + afx + "[am" + ai + "]");
             aMix.add("[am" + ai + "]");
+            dbgSave("audio block " + c.file.getName() + " ss=" + fmtNum(s0)
+                    + " dur=" + fmtNum(dur) + " at=" + fmtNum(aStart)
+                    + " start=" + fmtNum(c.start) + " srcStart=" + fmtNum(c.srcStart));
         }
 
         // --- текст, картинки и видео на дорожке наложения ---
@@ -8614,6 +8669,7 @@ public class ZimCut extends JFrame {
             else redo();
         });
         bind(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK, () -> {
+            dbgSave("Ctrl+S");
             // идёт запись микрофона — Ctrl+S останавливает и сохраняет дубль (как клавиша 3)
             if (micRecording) {
                 stopMicRecording(true);
@@ -8626,6 +8682,7 @@ public class ZimCut extends JFrame {
                 fullscreenLock = null;
                 if (overlayStrip != null) overlayStrip.clearSelection();
                 if (currentProjectFile != null) writeProject(currentProjectFile, false);
+                else saveProject();          // безымянный проект тоже должен сохраняться
                 if (previewArea != null) previewArea.repaint();
                 return;
             }
@@ -8633,12 +8690,14 @@ public class ZimCut extends JFrame {
             if (cropMode) {
                 commitCrop();
                 if (currentProjectFile != null) writeProject(currentProjectFile, false);
+                else saveProject();          // безымянный проект тоже должен сохраняться
                 return;
             }
             // при работе с текстом — зафиксировать и снять выделение, без галочки
             if (overlayStrip != null && overlayStrip.selected() != null) {
-                if (currentProjectFile != null) writeProject(currentProjectFile, false);
                 overlayStrip.clearSelection();
+                if (currentProjectFile != null) writeProject(currentProjectFile, false);
+                else saveProject();          // безымянный проект тоже должен сохраняться
                 return;
             }
             saveProject();
@@ -8677,19 +8736,15 @@ public class ZimCut extends JFrame {
         bind(keyCode, 0, action);
     }
 
-    private final Set<Integer> heldKeys = new HashSet<>();
+    // антиповтор по времени: раньше клавиша жила в heldKeys до KEY_RELEASED,
+    // и если отпускание терялось (фокус ушёл в окно) — хоткей замолкал НАВСЕГДА
+    private final Map<Integer, Long> lastKeyTime = new HashMap<>();
 
     private void installKeyRepeatGuard() {
-        Toolkit.getDefaultToolkit().addAWTEventListener(ev -> {
-            if (ev instanceof KeyEvent && ev.getID() == KeyEvent.KEY_RELEASED) {
-                heldKeys.remove(((KeyEvent) ev).getKeyCode());
-            }
-        }, AWTEvent.KEY_EVENT_MASK);
-
         addWindowFocusListener(new WindowAdapter() {
             @Override
             public void windowGainedFocus(WindowEvent e) {
-                heldKeys.clear();
+                lastKeyTime.clear();
             }
 
             @Override
@@ -8735,10 +8790,16 @@ public class ZimCut extends JFrame {
             public void actionPerformed(ActionEvent e) {
                 if (rendering) return;   // во время рендера никакие клавиши не работают (и Esc тоже)
                 if (UI_LOCKED) return;   // пока проект грузится — клавиши тоже молчат
+                // Ctrl+S сохраняет ВСЕГДА — даже если сверху висит окно экспорта
+                final boolean forceSave = keyCode == KeyEvent.VK_S
+                        && modifiers == InputEvent.CTRL_DOWN_MASK;
                 // пока открыто любое окно — хоткеи проекта не пробиваются сквозь него
-                if (anyDialogShowing() && keyCode != KeyEvent.VK_ESCAPE) return;
-                if (heldKeys.contains(keyCode)) return;
-                heldKeys.add(keyCode);
+                if (anyDialogShowing() && keyCode != KeyEvent.VK_ESCAPE && !forceSave) return;
+                // антиповтор: 220 мс на клавишу, залипнуть навсегда уже нечему
+                long now = System.currentTimeMillis();
+                Long last = lastKeyTime.get(keyCode);
+                if (last != null && now - last < 220) return;
+                lastKeyTime.put(keyCode, now);
                 action.run();
             }
         });
@@ -9009,13 +9070,41 @@ public class ZimCut extends JFrame {
         return false;
     }
 
+    // диагностика сохранения — пишем в %APPDATA%\ZimCut\Config\debug.log
+    private void dbgSave(String msg) {
+        try {
+            File dir = new File(DIR_CONFIG);
+            dir.mkdirs();
+            File f = new File(dir, "debug.log");
+            if (f.length() > 300000) f.delete();
+            String line = new java.text.SimpleDateFormat("dd.MM HH:mm:ss").format(new java.util.Date())
+                    + "  " + msg
+                    + "  | rendering=" + rendering
+                    + " uiLocked=" + UI_LOCKED
+                    + " dlg=" + anyDialogShowing()
+                    + " exp=" + exportShowing
+                    + " crop=" + cropMode
+                    + " mic=" + micRecording
+                    + " full=" + (fullscreenLock != null)
+                    + " ovSel=" + (overlayStrip != null && overlayStrip.selected() != null)
+                    + " empty=" + projectEmpty()
+                    + " prj=" + (currentProjectFile == null ? "-" : currentProjectFile.getName())
+                    + "\n";
+            Files.writeString(f.toPath(), line, StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.APPEND);
+        } catch (Exception ignored) {
+        }
+    }
+
     private void saveProject() {
         saveProject(null);
     }
 
     private void saveProject(final Runnable after) {
+        dbgSave("saveProject");
         // пустой проект без имени сохранять нечего; с именем — сохраняем как есть
-        if (projectEmpty() && currentProjectFile == null) return;
+        if (projectEmpty() && currentProjectFile == null) return;   // пустой проект — сохранять нечего
 
         if (currentProjectFile != null) {
             writeProject(currentProjectFile, true);
@@ -9023,6 +9112,7 @@ public class ZimCut extends JFrame {
             return;
         }
 
+        dbgSave("askProjectName");
         askProjectName("project", name -> {
             if (name == null) return;
 
@@ -9031,13 +9121,17 @@ public class ZimCut extends JFrame {
             n = n.replaceAll("[\\\\/:*?\"<>|]", "_");
 
             // one instance per project: an existing name is blocked
-            if (projectNameExists(n)) return;
+            if (projectNameExists(n)) {
+                dbgSave("name exists: " + n);
+                return;
+            }
 
             File dir = new File(DIR_PROJECTS);
             dir.mkdirs();
             currentProjectFile = new File(dir, n + ".zim");
             acquireProjectLock(currentProjectFile);   // новый проект тоже занимаем за собой
 
+            dbgSave("write new project: " + currentProjectFile.getAbsolutePath());
             writeProject(currentProjectFile, true);
             if (after != null) after.run();
         });
@@ -9326,6 +9420,7 @@ public class ZimCut extends JFrame {
 
         try {
             Files.writeString(out.toPath(), sb.toString(), StandardCharsets.UTF_8);
+            dbgSave("written ok: " + out.getAbsolutePath() + " (" + sb.length() + ")");
             updateProjectLabel();
             writeUndoHistory(out);
             if (showMark) {
@@ -9339,6 +9434,7 @@ public class ZimCut extends JFrame {
             }
             return true;
         } catch (Exception e) {
+            dbgSave("WRITE FAILED: " + out.getAbsolutePath() + " -> " + e);
             if (showMark) {
                 showNote(T("Save", "Сохранение"),
                         T("Could not save:", "Не удалось сохранить:") + "\n" + e.getMessage(), RED);
@@ -10230,24 +10326,20 @@ public class ZimCut extends JFrame {
         return Math.max(0, t);
     }
 
-    private void cancelFadesIfBroken(Clip c) {
-        if (c == null || c.photo) return;
-        double len = c.len();
-        boolean changed = false;
-        if (c.fadeInApplied > 0 && c.fadeInApplied > len - MIN_CLIP) {
-            c.fadeInApplied = 0;
-            c.audioInApplied = 0;
-            changed = true;
-        }
-        if (c.fadeOutApplied > 0 && c.fadeOutApplied > len - MIN_CLIP) {
-            c.fadeOutApplied = 0;
-            c.audioOutApplied = 0;
-            changed = true;
-        }
-        if (changed) {
-            refreshTimeline();
-            if (previewArea != null) previewArea.repaint();
-        }
+    // РЕЗ БЛОКА ЛЮБЫМ СПОСОБОМ (X / Q / R / ручки дорожки / свап-обрезка) снимает
+    // «Звук In / Звук Out» ЦЕЛИКОМ: фейд — эффект про края блока, после реза он
+    // «переезжает» на чужие блоки и звучит там, где его не ставили
+    private void clearFades(Clip c) {
+        if (c == null) return;
+        boolean changed = c.fadeInApplied != 0 || c.fadeOutApplied != 0
+                || c.audioInApplied != 0 || c.audioOutApplied != 0;
+        if (!changed) return;
+        c.fadeInApplied = 0;
+        c.fadeOutApplied = 0;
+        c.audioInApplied = 0;
+        c.audioOutApplied = 0;
+        refreshTimeline();
+        if (previewArea != null) previewArea.repaint();
     }
 
     private Image photoSource(Clip c) {
@@ -10322,8 +10414,16 @@ public class ZimCut extends JFrame {
         }
     }
 
+    // иконка-превью обязана быть у КАЖДОГО блока видео/фото: undo, загрузка проекта
+    // и снапшоты миниатюр не хранят — дорисовываем заново (звук и текст не трогаем)
+    private void ensureAllThumbs() {
+        for (Clip c : videoClips) {
+            if (c.thumb == null && !c.thumbTried) ensureThumb(c);
+        }
+    }
+
     private void ensureThumb(Clip c) {
-        if (c.thumbTried) return;
+        if (c.thumb != null || c.thumbTried) return;
         c.thumbTried = true;
 
         if (c.photo && c.file != null) {
@@ -10468,7 +10568,7 @@ public class ZimCut extends JFrame {
             cmd.add("-v");
             cmd.add("error");
             cmd.add("-ss");
-            cmd.add(fmtNum(c.start));
+            cmd.add(fmtNum(audioFileOffset(c)));
             cmd.add("-t");
             cmd.add(fmtNum(Math.max(MIN_CLIP, c.len())));
             cmd.add("-i");
@@ -11901,8 +12001,8 @@ public class ZimCut extends JFrame {
         if (videoClips.contains(c)) ensureThumb(right);
         ensureWav(c);
         ensureWav(right);
-        cancelFadesIfBroken(c);
-        cancelFadesIfBroken(right);
+        clearFades(c);
+        clearFades(right);
         refreshTimeline();
         if (wasPlaying) togglePlay();
     }
@@ -11934,7 +12034,7 @@ public class ZimCut extends JFrame {
         selectedClip = right;
         if (videoClips.contains(right)) ensureThumb(right);
         ensureWav(right);
-        cancelFadesIfBroken(right);
+        clearFades(right);
 
         // новый плейхед = текущий минус отрезанная слева часть (это и есть новый стык);
         // двигаем оба курсора, чтобы линия вернулась к стыку, а не уезжала вперёд
@@ -11968,7 +12068,7 @@ public class ZimCut extends JFrame {
         c.end = c.start + local;
 
         ensureWav(c);
-        cancelFadesIfBroken(c);
+        clearFades(c);
         refreshTimeline();
         if (wasPlaying) togglePlay();
     }
@@ -11996,7 +12096,8 @@ public class ZimCut extends JFrame {
             videoClips.add(idx + 1, mid);
             ensureThumb(mid);
             ensureWav(mid);
-            cancelFadesIfBroken(c);
+            clearFades(c);
+            clearFades(mid);
         }
 
         double epicDur = Math.min(EPIC_LEN, mid.len());
@@ -12006,7 +12107,7 @@ public class ZimCut extends JFrame {
             videoClips.add(mi + 1, tail);
             ensureThumb(tail);
             ensureWav(tail);
-            cancelFadesIfBroken(tail);
+            clearFades(tail);
         }
 
         mid.epic = true;
@@ -12252,6 +12353,7 @@ public class ZimCut extends JFrame {
 
     private void refreshTimeline() {
         prune();
+        ensureAllThumbs();   // у каждого блока видео/фото должна быть иконка-превью
         updateOpacityButton();
         updateProjectLabel();
         invalidateScrub();
@@ -12511,7 +12613,8 @@ public class ZimCut extends JFrame {
             n.audioIn = c.audioIn;
             n.audioOut = c.audioOut;
             n.thumb = c.thumb;
-            n.thumbTried = true;
+            // важно: если миниатюры ещё нет, разрешаем её запросить заново
+            n.thumbTried = c.thumb != null;
             n.fileDur = c.fileDur;
             out.add(n);
         }
@@ -12577,8 +12680,12 @@ public class ZimCut extends JFrame {
         // снапшоты из файла .zimundo не хранят миниатюры — просим их заново,
         // иначе после Ctrl+Z блоки остаются без превью
         for (Clip c : videoClips) {
-            if (c.thumb == null) ensureThumb(c);
+            if (c.thumb == null) {
+                c.thumbTried = false;   // снимаем возможную «пометку неудачи»
+                ensureThumb(c);
+            }
         }
+        ensureAllThumbs();
         refreshTimeline();
     }
 
@@ -14588,11 +14695,9 @@ public class ZimCut extends JFrame {
             trimOrigLen = -1;
             frozenViewTotal = null;
             refreshTimeline();
+            clearFades(done);   // рез ручкой = рез: фейды снимаем
             if (done.photo) bakePhoto(done);
-            else {
-                ensureWav(done);
-                cancelFadesIfBroken(done);
-            }
+            else ensureWav(done);
         }
 
         private void armMove(Clip c, int x) {
