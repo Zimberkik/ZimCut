@@ -342,6 +342,8 @@ public class ZimCut extends JFrame {
 
     private long saveMarkUntil = 0;
     private boolean saveMarkOrange = false;
+    // номер вспышки галочки: быстрый второй хоткей её перебивает, а не гасит раньше времени
+    private int saveMarkGen = 0;
     // ---------- перенос блоков видео <-> наложение ----------
     private Timer movePoll = null;          // опрос курсора во время переноса
     private Clip mvClip = null;             // видео-блок в переносе
@@ -5788,12 +5790,36 @@ public class ZimCut extends JFrame {
                 // кадр 16:9 уже с паддингом; фото вписываем по пропорциям
                 int iw = base.getWidth(null);
                 int ih = base.getHeight(null);
-                double sc = Math.min(w / (double) iw, h / (double) ih);
-                int dw = Math.max(1, (int) Math.round(iw * sc));
-                int dh = Math.max(1, (int) Math.round(ih * sc));
                 g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
                         RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                g.drawImage(base, (w - dw) / 2, (h - dh) / 2, dw, dh, null);
+                // обрезка: превью режет кадр на экране — сохранённый кадр режем так же,
+                // иначе выбранный из обрезанного блока кадр сохраняется необрезанным
+                double cx0 = 0, cy0 = 0, cw0 = 1, ch0 = 1;
+                if (cur != null) {
+                    cx0 = cur.cropX;
+                    cy0 = cur.cropY;
+                    cw0 = cur.cropW;
+                    ch0 = cur.cropH;
+                }
+                boolean croppedNow = cw0 < 0.9999 || ch0 < 0.9999
+                        || cx0 > 0.0001 || cy0 > 0.0001;
+                if (croppedNow) {
+                    int sx = Math.max(0, (int) Math.round(cx0 * iw));
+                    int sy = Math.max(0, (int) Math.round(cy0 * ih));
+                    int sw = Math.max(1, (int) Math.round(cw0 * iw));
+                    int sh = Math.max(1, (int) Math.round(ch0 * ih));
+                    if (sx + sw > iw) sw = iw - sx;
+                    if (sy + sh > ih) sh = ih - sy;
+                    if (sw < 1) sw = 1;
+                    if (sh < 1) sh = 1;
+                    // как в превью: обрезанный кусок растягивается на весь кадр
+                    g.drawImage(base, 0, 0, w, h, sx, sy, sx + sw, sy + sh, null);
+                } else {
+                    double sc = Math.min(w / (double) iw, h / (double) ih);
+                    int dw = Math.max(1, (int) Math.round(iw * sc));
+                    int dh = Math.max(1, (int) Math.round(ih * sc));
+                    g.drawImage(base, (w - dw) / 2, (h - dh) / 2, dw, dh, null);
+                }
             }
 
             // затемнение перехода/фейда — как в превью
@@ -5842,6 +5868,24 @@ public class ZimCut extends JFrame {
         }
     }
 
+    // оранжевая галочка «кадр сохранён»: у каждой вспышки свой номер,
+    // чтобы второй хоткей подряд не гасил её раньше времени и не давал зелёную
+    private void flashSaveMark() {
+        saveMarkGen++;
+        final int gen = saveMarkGen;
+        saveMarkOrange = true;
+        saveMarkUntil = System.currentTimeMillis() + 1000;
+        if (previewArea != null) previewArea.repaint();
+        Timer t = new Timer(1050, ev -> {
+            if (gen != saveMarkGen) return;   // вспышку уже перебили — чужую не трогаем
+            saveMarkOrange = false;
+            saveMarkUntil = 0;
+            if (previewArea != null) previewArea.repaint();
+        });
+        t.setRepeats(false);
+        t.start();
+    }
+
     private void savePreviewImage() {
         try {
             BufferedImage bi = composePreviewImage(0);
@@ -5859,56 +5903,26 @@ public class ZimCut extends JFrame {
             writeJpeg(bi, out, 0.94f);
 
             // только оранжевая галочка — как у обложки (Ctrl+Shift+C), без подписей
-            saveMarkOrange = true;
-            saveMarkUntil = System.currentTimeMillis() + 1000;
-            if (previewArea != null) previewArea.repaint();
-            Timer t = new Timer(1050, ev -> {
-                saveMarkOrange = false;
-                if (previewArea != null) previewArea.repaint();
-            });
-            t.setRepeats(false);
-            t.start();
+            flashSaveMark();
         } catch (Exception ignored) {
         }
     }
 
     private void grabCoverFromPreview() {
-        Image img = previewFrame;
-        if (img == null) return;
+        // обложка — это ровно то, что видно в превью: кадр + обрезка + переходы + наложения
+        if (clipAt(videoClips, playheadVideo) == null && previewFrame == null) return;
+        BufferedImage bi = composePreviewImage(0);
+        if (bi == null) return;
         try {
             File dir = new File(DIR_COVERS);
             dir.mkdirs();
             File out = new File(dir, "cover_" + System.currentTimeMillis() + ".jpg");
-            BufferedImage bi = new BufferedImage(img.getWidth(null), img.getHeight(null),
-                    BufferedImage.TYPE_INT_RGB);
-            Graphics2D g = bi.createGraphics();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,
-                    RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-            g.drawImage(img, 0, 0, null);
-            // текст, который сейчас виден в превью
-            for (TextClip tc : overlayClips) {
-                if (playheadVideo + 1e-6 >= tc.start && playheadVideo < tc.end) {
-                    double a = textAlphaAt(tc, playheadVideo)
-                            * (tc.isImage() ? Math.max(0, Math.min(1, tc.opacity)) : 1.0);
-                    paintOverlayInto(g, tc, bi.getWidth(), bi.getHeight(), a);
-                }
-            }
-            g.dispose();
             writeJpeg(bi, out, 0.95f);
             coverFile = out;
             updateCoverLabel();
             // сразу сохраняем в проект — обложка должна пережить перезаход
             if (currentProjectFile != null) writeProject(currentProjectFile, false);
-            saveMarkOrange = true;
-            saveMarkUntil = System.currentTimeMillis() + 1000;
-            if (previewArea != null) previewArea.repaint();
-            Timer markTimer = new Timer(1050, ev -> {
-                saveMarkOrange = false;
-                if (previewArea != null) previewArea.repaint();
-            });
-            markTimer.setRepeats(false);
-            markTimer.start();
+            flashSaveMark();
         } catch (Exception ignored) {
         }
     }
@@ -7253,7 +7267,7 @@ public class ZimCut extends JFrame {
             SwingUtilities.invokeLater(() -> {
                 if (exportStatus != null && rendering) {
                     String tag = "";
-                    if (partsFromCache > 0) tag += " +" + partsFromCache + T(" cache", " кэш");
+                    // «+N кэш» больше не выводим: кэш работает, но в статусе не светится
                     if (partsFromProxy > 0) tag += " +" + partsFromProxy + T(" proxy", " прокси");
                     exportStatus.setText(T("Part 1: ", "Часть 1: ") + pn + "/" + pall + tag);
                 }
@@ -8673,31 +8687,27 @@ public class ZimCut extends JFrame {
             // идёт запись микрофона — Ctrl+S останавливает и сохраняет дубль (как клавиша 3)
             if (micRecording) {
                 stopMicRecording(true);
-                if (currentProjectFile != null) writeProject(currentProjectFile, false);   // без галочки
-                else saveProject();
+                saveQuiet();
                 return;
             }
             // фулскрин-режим — выход, как по клику в пустое поле
             if (fullscreenLock != null) {
                 fullscreenLock = null;
                 if (overlayStrip != null) overlayStrip.clearSelection();
-                if (currentProjectFile != null) writeProject(currentProjectFile, false);
-                else saveProject();          // безымянный проект тоже должен сохраняться
+                saveQuiet();
                 if (previewArea != null) previewArea.repaint();
                 return;
             }
             // в режиме обрезки — применить (не отмена!), сохранить и выйти
             if (cropMode) {
                 commitCrop();
-                if (currentProjectFile != null) writeProject(currentProjectFile, false);
-                else saveProject();          // безымянный проект тоже должен сохраняться
+                saveQuiet();
                 return;
             }
             // при работе с текстом — зафиксировать и снять выделение, без галочки
             if (overlayStrip != null && overlayStrip.selected() != null) {
                 overlayStrip.clearSelection();
-                if (currentProjectFile != null) writeProject(currentProjectFile, false);
-                else saveProject();          // безымянный проект тоже должен сохраняться
+                saveQuiet();
                 return;
             }
             saveProject();
@@ -9101,6 +9111,12 @@ public class ZimCut extends JFrame {
         saveProject(null);
     }
 
+    // тихое сохранение: пишем только если у проекта уже есть файл —
+    // никаких окон «сохранить как новый» при применении эффекта по Ctrl+S
+    private void saveQuiet() {
+        if (currentProjectFile != null) writeProject(currentProjectFile, false);
+    }
+
     private void saveProject(final Runnable after) {
         dbgSave("saveProject");
         // пустой проект без имени сохранять нечего; с именем — сохраняем как есть
@@ -9424,9 +9440,15 @@ public class ZimCut extends JFrame {
             updateProjectLabel();
             writeUndoHistory(out);
             if (showMark) {
+                // зелёная галочка — сохранение проекта; перебивает оранжевую вспышку кадра
+                saveMarkGen++;
+                final int mg = saveMarkGen;
+                saveMarkOrange = false;
                 saveMarkUntil = System.currentTimeMillis() + 1000;
                 if (previewArea != null) previewArea.repaint();
                 Timer t = new Timer(1000, e -> {
+                    if (mg != saveMarkGen) return;
+                    saveMarkUntil = 0;
                     if (previewArea != null) previewArea.repaint();
                 });
                 t.setRepeats(false);
