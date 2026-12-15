@@ -1,4 +1,4 @@
-# ZimCut 1.0.0 — гайд / guide
+﻿# ZimCut 1.0.3 — гайд / guide
 
 Полный гайд на русском и английском. Тот же текст есть внутри приложения — кнопка **i**.
 
@@ -69,6 +69,8 @@
 - **ПРОЗРАЧНОСТЬ** — только наложение.
 - Блоки 20+ мин: ВВОД/ВЫВОД отрезает 5-секундный кусок вместо перерендера всего блока.
 - `Ctrl+S` в окне эффекта = Применить; «Применение…» можно отменить.
+- Полоска на «Применение…» и «Пре-рендер…» настоящая — заполняется по реальной работе, рядом проценты.
+- Эффекты только по звуку (громкость, звуковые фейды) применяются без перекодирования видео — секунды даже на длинных блоках.
 
 ## Аудио
 
@@ -210,6 +212,8 @@ A tiny editor for simple cutting: a video track, an audio track, an overlay trac
 - **OPACITY** — overlay only.
 - Blocks of 20+ min: IN/OUT splits off a 5 s piece instead of re-rendering the whole block.
 - `Ctrl+S` in an effect window = Apply; «Applying…» can be cancelled.
+- The bar on «Applying…» and «Pre-render…» is real — it fills from the actual work, with percentages next to it.
+- Sound-only effects (volume, audio fades) are applied without re-encoding the video — seconds even on long blocks.
 
 ## Audio
 
