@@ -1,4 +1,4 @@
-# ZimCut 1.0.4
+# ZimCut 1.1
 
 **A tiny video editor for simple cutting: video, audio, overlay and timeline.**
 **Видеоредактор для простого монтажа: видео, аудио, наложение и таймлайн.**
@@ -20,9 +20,9 @@ EPIC, TEXT), microphone recording, cover, 50-step undo, autosave, two-stage cach
 
 ### Installation
 
-**Option 1 — installer (ZimCut-Setup-1.0.4.exe)**
+**Option 1 — installer (ZimCut-Setup-1.1.exe)**
 
-1. Run `ZimCut-Setup-1.0.4.exe`.
+1. Run `ZimCut-Setup-1.1.exe`.
 2. Pick the install folder (default `%LOCALAPPDATA%\Programs\ZimCut`, changeable).
 3. Choose file associations:
    - **None** — nothing is written to the registry;
@@ -153,6 +153,8 @@ A tiny editor for simple cutting: a video track, an audio track, an overlay trac
 - `Ctrl+S` saves, then the project autosaves every 10 s; closing the window saves it too. Undo lives next to the project and survives reopening.
 - One project per name: a taken name shows a red warning and OK goes off. An empty project can't be saved.
 - New project saves the current one first; in that window `Ctrl+S` — save and create, `Ctrl+Z` — create without saving, `Esc` — cancel.
+- `Ctrl+N` asks for the project format first: **Horizontal 16:9** or **Vertical 9:16**. For a vertical project you then pick **Crop** (the video is cut to 9:16 in the centre and fills the screen) or **Fill** (the video stays centred, the empty space gets a blurred copy of the frame). The preview, the proxies and the export all live in that format, and phone videos with a rotation flag are turned upright by themselves.
+- The start screen is just the logo and the «FILE» button; the tracks, the timeline and the effects appear once a project is open. `Ctrl+O` opens an existing project right away.
 
 #### Shortcuts
 
@@ -227,9 +229,9 @@ ZimCut — маленький, но серьёзный видеоредакто�
 
 ### Установка
 
-**Вариант 1 — установщик (ZimCut-Setup-1.0.4.exe)**
+**Вариант 1 — установщик (ZimCut-Setup-1.1.exe)**
 
-1. Запусти `ZimCut-Setup-1.0.4.exe`.
+1. Запусти `ZimCut-Setup-1.1.exe`.
 2. Укажи папку установки (по умолчанию `%LOCALAPPDATA%\Programs\ZimCut`, можно поменять).
 3. Выбери ассоциации файлов:
    - **Без** — ничего не пишем в реестр;
@@ -361,6 +363,8 @@ ZimCut — маленький, но серьёзный видеоредакто�
 - `Ctrl+S` сохраняет, дальше автосейв каждые 10 с; закрытие окна тоже сохраняет. Undo живёт рядом с проектом и переживает переоткрытие.
 - Один проект на имя: занятое имя — красная надпись и погасший OK. Пустой проект не сохраняется.
 - Новый проект сначала сохраняет текущий; в его окне `Ctrl+S` — сохранить и создать, `Ctrl+Z` — создать без сохранения, `Esc` — отмена.
+- `Ctrl+N` сначала спрашивает формат проекта: **Горизонтальный 16:9** или **Вертикальный 9:16**. Для вертикального дальше выбираешь **Обрезка** (видео режется по центру под 9:16 и занимает весь экран) или **Заливка** (видео стоит по центру, пустое место заполняется размытым фоном из кадра). Превью, прокси и экспорт живут в этом формате, а телефонные видео с флагом поворота разворачиваются сами.
+- Стартовый экран — это логотип и кнопка «ФАЙЛ»; дорожки, таймлайн и эффекты появляются, когда проект открыт. `Ctrl+O` сразу открывает существующий проект.
 
 #### Горячие клавиши
 

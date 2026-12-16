@@ -52,6 +52,7 @@ import java.util.function.DoubleConsumer;
 
 public class ZimCut extends JFrame {
 
+    private static final Color WELCOME_CARD = new Color(0x47, 0x4B, 0x53);
     private static final Color G_TOP = new Color(0x3C, 0x40, 0x48);
     private static final Color G_BOTTOM = new Color(0x2B, 0x2D, 0x32);
     private static final Color D_CENTER = new Color(0x45, 0x49, 0x53);
@@ -134,6 +135,19 @@ public class ZimCut extends JFrame {
     private static final double SNAP_GAP = 0.3;
 
     private JPanel rootPanel;
+    // стартовый экран (проект не открыт): превью и «Инструменты» прячем
+    private JPanel topBoxRef;
+    private JPanel previewColRef;
+    private JPanel welcomeCardRef;    // карточка заставки в верхней полосе
+    private JPanel tracksRowRef;      // ряд дорожек (на старте скрыт)
+    private JPanel timelineRowRef;    // ряд таймлайна (на старте скрыт)
+    private JPanel effectsColRef;
+    private JPanel actionsColRef;
+    private JPanel instrumentsPanel;
+    private GridBagConstraints gbTopBox;
+    // рамки колонок и верхней полосы: на старте линии разделов убираем
+    private javax.swing.border.Border effectsColBorder, actionsColBorder, topBoxBorder;
+    private Component glueLeft, glueRight;
     private JPanel effectsSub;
     private boolean effectsOpen = false;   // панель «ЭФФЕКТЫ» раскрыта
     private boolean filesOpen = false;     // панель «ФАЙЛ» раскрыта
@@ -287,6 +301,7 @@ public class ZimCut extends JFrame {
     private File dropPrevFile;             // сам файл (для проверки дорожки)
     private boolean dropLenKnown;          // длина файла уже известна
     private final Map<String, Double> DUR_CACHE = new HashMap<>();   // кэш длительностей для дропа
+    private final Map<String, Integer> rotCache = new HashMap<>();    // поворот кадра (rotate=90 у телефонных видео)
     private int dropPrevX = -1;            // где сейчас курсор при перетаскивании
     private JComponent dropPrevStrip;
     private int dropPrevKind = -1;
@@ -297,6 +312,7 @@ public class ZimCut extends JFrame {
     private ToolButton playBtn;
     private JLabel speedValueLabel;
     private PreviewArea previewArea;
+    private JPanel previewHead;   // подписи над превью (в вертикали подтягиваем ближе)
     private PreviewStream stream;
     private OverlayVideoStream ovStream;
     private MarqueeLayer marquee;
@@ -335,6 +351,19 @@ public class ZimCut extends JFrame {
     private volatile Image previewFrame = null;
     // последний ЖИВОЙ кадр: в сложных сценах показываем его (фриз), а не чёрный экран
     private volatile Image lastGoodFrame = null;
+    // кадр уже собран под формат проекта (кроп блока и поля внутри картинки),
+    // а не сырой кадр источника — превью рисует его как есть, без повторного кропа
+    private volatile boolean previewFrameCanvas = false;
+    private volatile boolean lastGoodFrameCanvas = false;
+
+    // формат проекта: горизонтальный 16:9 или вертикальный 9:16;
+    // у вертикального два режима: заливка (кадр по центру, пустое место — размытый фон)
+    // и обрезка (кадр режется по центру под 9:16 и встаёт на весь экран)
+    private boolean verticalProject = false;
+    private boolean verticalCrop = false;
+    private boolean projectOpen = false;      // проект открыт (иначе — стартовый экран «Ctrl+N»)
+    private JPanel tracksCards;               // CardLayout зоны дорожек: подсказка / сами дорожки
+    private CardLayout tracksCardsLayout;
     private volatile boolean frameFresh = false;   // кадр принадлежит текущему проекту/позиции
     private volatile double frameTarget = -1;
     private volatile boolean frameBusy = false;
@@ -425,6 +454,11 @@ public class ZimCut extends JFrame {
         double cropY = 0;
         double cropW = 1;
         double cropH = 1;
+
+        // авто-обрезка ждёт настоящих размеров видео (поворот/проб):
+        // пока ждёт — превью держит текущий кадр, а не показывает неверную обрезку
+        boolean autoCropPending;
+        long autoCropAt;
 
         Image thumb;
         boolean thumbTried;
@@ -1124,19 +1158,29 @@ public class ZimCut extends JFrame {
 
         c.gridy = 0;
         c.weighty = 0.40;
-        rootPanel.add(buildTopBox(), c);
+        // именно этот объект уходит в layout: иначе смена weighty на старте не работает
+        gbTopBox = new GridBagConstraints();
+        gbTopBox.gridx = 0;
+        gbTopBox.weightx = 1;
+        gbTopBox.fill = GridBagConstraints.BOTH;
+        gbTopBox.gridy = 0;
+        gbTopBox.weighty = 0.40;
+        rootPanel.add(buildTopBox(), gbTopBox);
 
         c.gridy = 1;
         c.weighty = 0.09;
-        rootPanel.add(buildInstruments(), c);
+        instrumentsPanel = buildInstruments();
+        rootPanel.add(instrumentsPanel, c);
 
         c.gridy = 2;
         c.weighty = 0.42;
-        rootPanel.add(buildTracksArea(), c);
+        tracksRowRef = buildTracksCards();
+        rootPanel.add(tracksRowRef, c);
 
         c.gridy = 3;
         c.weighty = 0.09;
-        rootPanel.add(buildTimelineRow(), c);
+        timelineRowRef = buildTimelineRow();
+        rootPanel.add(timelineRowRef, c);
 
         setContentPane(rootPanel);
 
@@ -1169,6 +1213,369 @@ public class ZimCut extends JFrame {
         installDrop();
         installGlobalDeselect();
         refreshTimeline();
+        showWelcome();   // без проекта вместо дорожек — подсказка «Ctrl+N»
+    }
+
+    // зона дорожек: либо сами дорожки, либо подсказка «нажми Ctrl+N» (верх окна остаётся на месте)
+    private JPanel buildTracksCards() {
+        tracksCardsLayout = new CardLayout();
+        tracksCards = new JPanel(tracksCardsLayout);
+        tracksCards.setOpaque(false);
+        tracksCards.add(buildWelcome(), "hint");
+        tracksCards.add(buildTracksArea(), "tracks");
+        return tracksCards;
+    }
+
+    // карточка заставки: скруглённый прямоугольник чуть светлее фона
+    private static class CardPanel extends JPanel {
+        CardPanel(LayoutManager lm) {
+            super(lm);
+            setOpaque(false);
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setColor(WELCOME_CARD);
+            Insets in = getInsets();
+            g2.fillRoundRect(in.left, in.top,
+                    Math.max(1, getWidth() - in.left - in.right - 1),
+                    Math.max(1, getHeight() - in.top - in.bottom - 1), 18, 18);
+            g2.dispose();
+            super.paintComponent(g);
+        }
+    }
+
+    // карточка стартового экрана: слева от колонки «ФАЙЛ», текст по центру
+    private JPanel buildWelcomeCard() {
+        // без карточек: просто текст по центру свободного места на фоне
+        JPanel card = new JPanel(new GridBagLayout());
+        card.setOpaque(false);
+        card.setBorder(BorderFactory.createEmptyBorder(14, 40, 14, 40));
+        card.setPreferredSize(new Dimension(420, 240));
+        card.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+        welcomeCardRef = card;
+        card.setVisible(false);
+
+        JPanel box = new JPanel();
+        box.setLayout(new BoxLayout(box, BoxLayout.Y_AXIS));
+        box.setOpaque(false);
+
+        JLabel big = label(T("Press Ctrl+N to create a new project",
+                "Нажмите Ctrl+N, чтобы создать новый проект"), TEXT, 18, true);
+        big.setAlignmentX(Component.CENTER_ALIGNMENT);
+        JLabel small = label(T("or Ctrl+O to open an existing one",
+                "или Ctrl+O — открыть существующий"), MUTED, 12, false);
+        small.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JLabel logo = label("ZimCut", GREEN, 74, true);
+        logo.setFont(new Font("Segoe UI", Font.BOLD, 74));
+        logo.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        box.add(logo);
+        box.add(Box.createVerticalStrut(22));
+        box.add(big);
+        box.add(Box.createVerticalStrut(10));
+        box.add(small);
+        card.add(box);
+        return card;
+    }
+
+    private JPanel buildWelcome() {
+        JPanel p = new JPanel(new GridBagLayout());
+        p.setOpaque(false);
+
+        CardPanel card = new CardPanel(new GridBagLayout());
+        card.setPreferredSize(new Dimension(680, 170));
+
+        JPanel box = new JPanel();
+        box.setLayout(new BoxLayout(box, BoxLayout.Y_AXIS));
+        box.setOpaque(false);
+
+        JLabel big = label(T("Press Ctrl+N to create a new project",
+                "Нажмите Ctrl+N, чтобы создать новый проект"), TEXT, 18, true);
+        big.setAlignmentX(Component.CENTER_ALIGNMENT);
+        JLabel small = label(T("or Ctrl+O to open an existing one",
+                "или Ctrl+O — открыть существующий"), MUTED, 12, false);
+        small.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        box.add(big);
+        box.add(Box.createVerticalStrut(10));
+        box.add(small);
+        card.add(box);
+        p.add(card);
+        return p;
+    }
+
+    private void showWelcome() {
+        projectOpen = false;
+        if (tracksCardsLayout != null && tracksCards != null) tracksCardsLayout.show(tracksCards, "hint");
+        updateWelcomeLayout();
+    }
+
+    private void showEditor() {
+        projectOpen = true;
+        if (tracksCardsLayout != null && tracksCards != null) tracksCardsLayout.show(tracksCards, "tracks");
+        updateWelcomeLayout();
+        updatePreviewHeadGap();   // вертикаль — подписи ближе к кадру
+        if (rootPanel != null) {
+            rootPanel.revalidate();
+            rootPanel.repaint();
+        }
+    }
+
+    // стартовый экран: без проекта остаются только две колонки тумблеров,
+    // превью и «Инструменты» убираем, верхняя полоса сжимается под кнопки
+    private void updateWelcomeLayout() {
+        boolean start = !projectOpen;
+        if (previewColRef != null) previewColRef.setVisible(!start);
+        if (instrumentsPanel != null) instrumentsPanel.setVisible(!start);
+        if (tracksRowRef != null) tracksRowRef.setVisible(!start);
+        if (timelineRowRef != null) timelineRowRef.setVisible(!start);
+        // на старте: карточка слева, колонка «ФАЙЛ» у правого края, «ЭФФЕКТЫ» нет
+        if (welcomeCardRef != null) welcomeCardRef.setVisible(start);
+        if (effectsColRef != null) effectsColRef.setVisible(!start);
+        if (topBoxRef != null) {
+            topBoxRef.setPreferredSize(new Dimension(0, start ? startStripHeight() : 300));
+            // на старте полоса занимает всё окно и без линии снизу
+            topBoxRef.setBorder(start ? null : topBoxBorder);
+        }
+        if (gbTopBox != null && topBoxRef != null && rootPanel != null
+                && rootPanel.getLayout() instanceof GridBagLayout) {
+            gbTopBox.weighty = start ? 1.0 : 0.40;
+            // GridBagLayout клонирует constraints при add — меняем через setConstraints
+            ((GridBagLayout) rootPanel.getLayout()).setConstraints(topBoxRef, gbTopBox);
+        }
+        // пружины на старте не нужны: карточка сама забирает всё место слева
+        if (glueLeft != null) glueLeft.setVisible(false);
+        if (glueRight != null) glueRight.setVisible(false);
+        if (effectsColRef != null) {
+            effectsColRef.setBorder(start ? BorderFactory.createEmptyBorder(14, 10, 10, 10) : effectsColBorder);
+        }
+        if (actionsColRef != null) {
+            actionsColRef.setBorder(start ? BorderFactory.createEmptyBorder(14, 14, 8, 14) : actionsColBorder);
+        }
+        if (rootPanel != null) {
+            rootPanel.revalidate();
+            rootPanel.repaint();
+        }
+    }
+
+    // высота верхней полосы на старте: сразу под раскрытые панели, чтобы раскрытие кнопок
+    // не сдвигало ни тумблеры, ни заставку
+    private int startStripHeight() {
+        int h = 64;
+        if (effectsSub != null) h = Math.max(h, 30 + 10 + effectsSub.getPreferredSize().height + 26);
+        if (actionsSub != null) h = Math.max(h, 30 + 10 + actionsSub.getPreferredSize().height + 26);
+        return h;
+    }
+
+    // ---------- формат проекта ----------
+    private double canvasAspect() {
+        return verticalProject ? 9.0 / 16.0 : 16.0 / 9.0;
+    }
+
+    // размер кадра превью (и скраба) под формат проекта
+    private int previewW() {
+        return verticalProject ? 720 : 1280;
+    }
+
+    private int previewH() {
+        return verticalProject ? 1280 : 720;
+    }
+
+    private int scrubW() {
+        return verticalProject ? 360 : 640;
+    }
+
+    private int scrubH() {
+        return verticalProject ? 640 : 360;
+    }
+
+    // в вертикальном кадре превью узкое — подписи над ним подтягиваем ближе
+    private void updatePreviewHeadGap() {
+        if (previewHead == null) return;
+        previewHead.setBorder(BorderFactory.createEmptyBorder(2, 0, verticalProject ? 2 : 10, 0));
+        previewHead.revalidate();
+        if (previewArea != null) previewArea.revalidate();
+    }
+
+    // максимальный размер прокси под формат проекта
+    private int proxyW() {
+        return verticalProject ? 540 : 960;
+    }
+
+    private int proxyH() {
+        return verticalProject ? 960 : 540;
+    }
+
+    // ручная обрезка блока: превью показывает сырой кадр источника (без кропа и полей)
+    private boolean cropUiRaw() {
+        return cropMode && cropFocus != 1;
+    }
+
+    // цвет полей кадра превью — под фон окна, чтобы пустое место не выглядело чёрным
+    private static final String PREVIEW_PAD = "0x2E3138";
+
+    private static boolean croppedClip(Clip c) {
+        return c != null && (c.cropW < 0.9999 || c.cropH < 0.9999
+                || c.cropX > 0.0001 || c.cropY > 0.0001);
+    }
+
+    // фильтр обрезки блока: доли кадра → пиксели (ширина/высота чётные)
+    private String cropFilter(Clip c) {
+        return "crop=w=floor(iw*" + fmtNum(c.cropW) + "/2)*2:h=floor(ih*" + fmtNum(c.cropH) + "/2)*2"
+                + ":x=iw*" + fmtNum(c.cropX) + ":y=ih*" + fmtNum(c.cropY);
+    }
+
+    // фильтр кадра проекта W:H: кроп блока (если есть) + вписывание по центру
+    // canvasFrame = true: на входе уже готовый кадр проекта (прокси) — ни кроп, ни поля не нужны
+    private String frameVf(int w, int h, Clip c, boolean canvasFrame) {
+        if (canvasFrame) {
+            return "scale=" + w + ":" + h + ",setsar=1";
+        }
+        StringBuilder vf = new StringBuilder();
+        if (croppedClip(c)) vf.append(cropFilter(c)).append(',');
+        vf.append("scale=").append(w).append(":").append(h)
+                .append(":force_original_aspect_ratio=decrease:force_divisible_by=2,")
+                .append("pad=").append(w).append(":").append(h)
+                .append(":(ow-iw)/2:(oh-ih)/2:color=").append(PREVIEW_PAD)
+                .append(",setsar=1");
+        return vf.toString();
+    }
+
+    // размеры кадра источника: для фото — по картинке, для видео — ffprobe
+    private int[] contentSize(Clip c, File src, String dir) {
+        if (src == null) return null;
+        if (c != null && c.photo) {
+            try {
+                Image img = c.thumb != null ? c.thumb : ImageIO.read(src);
+                if (img != null && img.getWidth(null) > 0 && img.getHeight(null) > 0) {
+                    return new int[]{img.getWidth(null), img.getHeight(null)};
+                }
+            } catch (Exception ignored) {
+            }
+            return null;
+        }
+        if (dir == null) return null;
+        String[] lines = probeVideoLine(src, dir).split("\\s+");
+        if (lines.length >= 2) {
+            try {
+                int w = Integer.parseInt(lines[0].trim());
+                int h = Integer.parseInt(lines[1].trim());
+                if (w > 0 && h > 0) {
+                    // телефонное видео: 1920x1080 с поворотом 90 — на экране 1080x1920
+                    int rot = videoRotation(src, dir);
+                    if (rot == 90 || rot == 270) {
+                        int t = w;
+                        w = h;
+                        h = t;
+                    }
+                    return new int[]{w, h};
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    // поворот кадра из метаданных (0/90/180/270), с кэшем: ffprobe на каждый кадр не гоняем
+    private int videoRotation(File f, String dir) {
+        if (f == null || dir == null) return 0;
+        String key = f.getAbsolutePath() + "|" + f.lastModified();
+        Integer hit = rotCache.get(key);
+        if (hit != null) return hit;
+        int rot = 0;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(exe(dir, "ffprobe"), "-v", "error",
+                    "-select_streams", "v:0",
+                    "-show_entries", "stream_side_data=rotation",
+                    "-of", "default=nw=1:nk=1",
+                    f.getAbsolutePath());
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            p.waitFor();
+            for (String line : out.split("\\s+")) {
+                if (line.isEmpty()) continue;
+                try {
+                    int r = (int) Math.round(Double.parseDouble(line));
+                    r = ((r % 360) + 360) % 360;
+                    rot = (r == 90 || r == 180 || r == 270) ? r : 0;
+                } catch (NumberFormatException ignored) {
+                }
+                break;
+            }
+        } catch (Exception ignored) {
+        }
+        rotCache.put(key, rot);
+        return rot;
+    }
+
+    // нужно ли заполнять пустое место: пропорции содержимого (после кропа) не совпадают с кадром проекта
+    private boolean fillNeeded(Clip c, File src, String dir, double canvasAspect) {
+        double cw = croppedClip(c) ? c.cropW : 1.0;
+        double ch = croppedClip(c) ? c.cropH : 1.0;
+        int[] sz = contentSize(c, src, dir);
+        if (sz == null) return false;
+        double aspect = (sz[0] * cw) / (sz[1] * ch);
+        return Math.abs(aspect - canvasAspect) / canvasAspect > 0.015;
+    }
+
+    // вертикальный режим «обрезка»: новый блок сразу режется по центру под 9:16
+    // (максимально крупно, без растяжения). Доли секунды — никакой плашки «Применение…»
+    private void applyAutoCropIfNeeded(Clip c) {
+        if (c == null || !verticalProject || !verticalCrop) return;
+        File src = c.photo ? (c.srcFile != null ? c.srcFile : c.file) : c.file;
+        int[] sz = contentSize(c, src, resolveFfmpegDir());
+        if (sz == null) {
+            // размеров ещё нет (проб/поворот) — режем, как только узнаем,
+            // а превью до этого держит кадр (без кривой обрезки на секунду)
+            c.autoCropPending = true;
+            c.autoCropAt = System.currentTimeMillis();
+            return;
+        }
+        c.autoCropPending = false;
+        double iw = sz[0], ih = sz[1];
+        if (iw <= 0 || ih <= 0) return;
+        double target = 9.0 / 16.0;
+        double a = iw / ih;
+        if (Math.abs(a - target) < 0.01) {
+            c.cropX = 0;
+            c.cropY = 0;
+            c.cropW = 1;
+            c.cropH = 1;
+        } else if (a > target) {
+            double w = (ih * target) / iw;   // шире, чем 9:16 — режем бока
+            c.cropW = w;
+            c.cropH = 1;
+            c.cropX = (1 - w) / 2;
+            c.cropY = 0;
+        } else {
+            double h = (iw / target) / ih;   // уже, чем 9:16 — режем верх и низ
+            c.cropW = 1;
+            c.cropH = h;
+            c.cropX = 0;
+            c.cropY = (1 - h) / 2;
+        }
+    }
+
+    // авто-обрезка ждала размеров видео — доделываем, как только они стали известны
+    private void finishPendingAutoCrop(Clip c) {
+        if (c == null || !c.autoCropPending) return;
+        if (!verticalProject || !verticalCrop) {
+            c.autoCropPending = false;
+            return;
+        }
+        File src = c.photo ? (c.srcFile != null ? c.srcFile : c.file) : c.file;
+        if (contentSize(c, src, resolveFfmpegDir()) == null) return;   // всё ещё не знаем
+        applyAutoCropIfNeeded(c);
+        if (c.autoCropPending) return;
+        invalidateScrub();
+        grabStill(playheadVideo);
+        if (videoStrip != null) videoStrip.repaint();
+        if (previewArea != null) previewArea.repaint();
     }
 
     private void installWheelPan() {
@@ -1335,8 +1742,10 @@ public class ZimCut extends JFrame {
         box.setLayout(new BoxLayout(box, BoxLayout.X_AXIS));
         box.setOpaque(false);
         box.setBorder(BorderFactory.createMatteBorder(0, 0, 2, 0, LINE));
+        topBoxBorder = box.getBorder();
         box.setPreferredSize(new Dimension(0, 300));
         box.setMinimumSize(new Dimension(0, 170));
+        topBoxRef = box;
 
         JPanel effectsCol = new JPanel();
         effectsCol.setLayout(new BoxLayout(effectsCol, BoxLayout.Y_AXIS));
@@ -1344,9 +1753,11 @@ public class ZimCut extends JFrame {
         effectsCol.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 0, 0, 2, LINE),
                 BorderFactory.createEmptyBorder(14, 10, 10, 10)));
+        effectsColBorder = effectsCol.getBorder();
         effectsCol.setPreferredSize(new Dimension(210, 0));
         effectsCol.setMinimumSize(new Dimension(210, 0));
         effectsCol.setMaximumSize(new Dimension(210, Integer.MAX_VALUE));
+        effectsColRef = effectsCol;
 
         JButton effectsBtn = flat(T("EFFECTS", "ЭФФЕКТЫ"), GREEN, Color.BLACK, 130, 30, WHITE);
         effectsBtn.setAlignmentX(Component.CENTER_ALIGNMENT);
@@ -1413,9 +1824,11 @@ public class ZimCut extends JFrame {
         actionsCol.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createMatteBorder(0, 0, 0, 2, LINE),
                 BorderFactory.createEmptyBorder(14, 14, 8, 14)));
+        actionsColBorder = actionsCol.getBorder();
         actionsCol.setPreferredSize(new Dimension(210, 0));
         actionsCol.setMinimumSize(new Dimension(210, 0));
         actionsCol.setMaximumSize(new Dimension(210, Integer.MAX_VALUE));
+        actionsColRef = actionsCol;
 
         JButton openToggle = flat(T("OPEN", "ФАЙЛ"), GREEN, Color.BLACK, 130, 30, WHITE);
         openToggle.setAlignmentX(Component.CENTER_ALIGNMENT);
@@ -1474,10 +1887,12 @@ public class ZimCut extends JFrame {
         previewCol.setOpaque(false);
         previewCol.setBorder(BorderFactory.createEmptyBorder(8, 12, 14, 14));
         previewCol.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
+        previewColRef = previewCol;
 
         JPanel head = new JPanel(new BorderLayout(6, 0));
         head.setOpaque(false);
         head.setBorder(BorderFactory.createEmptyBorder(2, 0, 10, 0));
+        previewHead = head;
 
         JPanel headText = new JPanel();
         headText.setLayout(new BoxLayout(headText, BoxLayout.Y_AXIS));
@@ -1514,14 +1929,16 @@ public class ZimCut extends JFrame {
         proxyBtnRef = proxyBtn;
         updateProxyBtnState();
 
-        // обёртка, чтобы BorderLayout не растягивал кнопки по высоте
-        JPanel infoWrap = new JPanel();
-        infoWrap.setLayout(new BoxLayout(infoWrap, BoxLayout.Y_AXIS));
+        // обёртка, чтобы BorderLayout не растягивал кнопки по высоте:
+        // «i» и стрелка прокси — в один ряд, иначе они сжимаются и иконки режутся
+        JPanel infoWrap = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
         infoWrap.setOpaque(false);
-        infoBtn.setAlignmentX(Component.CENTER_ALIGNMENT);
-        proxyBtn.setAlignmentX(Component.CENTER_ALIGNMENT);
+        infoWrap.setPreferredSize(new Dimension(54, 22));
+        infoWrap.setMinimumSize(new Dimension(54, 22));
+        infoBtn.setPreferredSize(new Dimension(20, 20));
+        infoBtn.setMinimumSize(new Dimension(20, 20));
+        infoBtn.setMaximumSize(new Dimension(20, 20));
         infoWrap.add(infoBtn);
-        infoWrap.add(Box.createVerticalStrut(4));
         infoWrap.add(proxyBtn);
         infoBtn.addActionListener(e -> showInfo());
 
@@ -1541,6 +1958,12 @@ public class ZimCut extends JFrame {
         headText.add(missingLabel);
 
         head.add(headText, BorderLayout.CENTER);
+        // слева такой же отступ, как справа под кнопки — подписи ровно по центру превью
+        JPanel headLeftPad = new JPanel();
+        headLeftPad.setOpaque(false);
+        headLeftPad.setPreferredSize(new Dimension(54, 1));
+        headLeftPad.setMinimumSize(new Dimension(54, 1));
+        head.add(headLeftPad, BorderLayout.WEST);
         head.add(infoWrap, BorderLayout.EAST);
 
         previewArea = new PreviewArea();
@@ -1548,9 +1971,18 @@ public class ZimCut extends JFrame {
         previewCol.add(head, BorderLayout.NORTH);
         previewCol.add(previewArea, BorderLayout.CENTER);
 
+        // на старте (без превью) колонки стоят по центру: две пружины по краям
+        glueLeft = Box.createHorizontalGlue();
+        glueRight = Box.createHorizontalGlue();
+        glueLeft.setVisible(false);
+        glueRight.setVisible(false);
+
+        box.add(glueLeft);
+        box.add(buildWelcomeCard());
         box.add(effectsCol);
         box.add(actionsCol);
         box.add(previewCol);
+        box.add(glueRight);
 
         return box;
     }
@@ -1558,29 +1990,20 @@ public class ZimCut extends JFrame {
     private void toggleEffects() {
         effectsOpen = !effectsOpen;
         effectsSub.setVisible(effectsOpen);
-        if (rootPanel != null) {
-            rootPanel.revalidate();
-            rootPanel.repaint();
-        }
+        updateWelcomeLayout();
     }
 
     private void toggleActions() {
         filesOpen = !filesOpen;
         actionsSub.setVisible(filesOpen);
-        if (rootPanel != null) {
-            rootPanel.revalidate();
-            rootPanel.repaint();
-        }
+        updateWelcomeLayout();
     }
 
     // состояние раскрытых панелей «ЭФФЕКТЫ» / «ФАЙЛ» живёт в проекте
     private void applyPanelState() {
         if (effectsSub != null) effectsSub.setVisible(effectsOpen);
         if (actionsSub != null) actionsSub.setVisible(filesOpen);
-        if (rootPanel != null) {
-            rootPanel.revalidate();
-            rootPanel.repaint();
-        }
+        updateWelcomeLayout();
     }
 
     private JPanel buildInstruments() {
@@ -2442,6 +2865,7 @@ public class ZimCut extends JFrame {
         c.transitionAfter = false;
         c.transitionAudio = false;
         videoClips.add(c);
+        if (!croppedClip(c)) applyAutoCropIfNeeded(c);   // вертикаль + обрезка: блок без кропа режем под 9:16
         activeTrack = 0;
         selectedClip = c;
         selection.clear();
@@ -2575,6 +2999,7 @@ public class ZimCut extends JFrame {
         if (fullscreenLock == t) fullscreenLock = null;
         if (idx > 0) videoClips.get(idx - 1).transitionAfter = false;
         videoClips.add(idx, c);
+        if (!croppedClip(c)) applyAutoCropIfNeeded(c);   // вертикаль + обрезка: блок без кропа режем под 9:16
 
         activeTrack = 0;
         selectedClip = c;
@@ -2598,6 +3023,7 @@ public class ZimCut extends JFrame {
         Thread th = new Thread(() -> {
             double d = probeDuration(c.file, dir);
             if (d > 0) c.fileDur = d;
+            SwingUtilities.invokeLater(() -> finishPendingAutoCrop(c));
         });
         th.setDaemon(true);
         th.start();
@@ -2611,14 +3037,30 @@ public class ZimCut extends JFrame {
         return Long.toHexString(Math.abs((long) p.hashCode()));
     }
 
-    private static String proxyKey(File f, double srcStart, double srcEnd, double speed) {
+    // ключ прокси: файл + границы + скорость + кроп блока + формат проекта.
+    // Кроп и формат в ключе — чтобы после обрезки/смены формата заливка пересобралась под блок
+    private String proxyKey(File f, double srcStart, double srcEnd, double speed,
+                            double cropX, double cropY, double cropW, double cropH, String fmt) {
         String p = f == null ? "" : f.getAbsolutePath();
         long mt = f == null ? 0 : f.lastModified();
         long sz = f == null ? 0 : f.length();
         long h = (p + "|" + mt + "|" + sz + "|" + Math.round(srcStart * 1000) + "|"
-                + Math.round(srcEnd * 1000) + "|" + Math.round(Math.max(0.01, speed) * 1000)).hashCode();
+                + Math.round(srcEnd * 1000) + "|" + Math.round(Math.max(0.01, speed) * 1000)
+                + "|" + Math.round(cropX * 10000) + "|" + Math.round(cropY * 10000)
+                + "|" + Math.round(cropW * 10000) + "|" + Math.round(cropH * 10000)
+                + "|" + fmt).hashCode();
         // префикс = файл, хвост = параметры: по префиксу находим устаревшие версии
         return proxyPathTag(f) + "_" + Long.toHexString(Math.abs(h));
+    }
+
+    // прокси видео-наложения: без кропа и без формата проекта — просто уменьшенный исходник
+    private String proxyKey(File f, double srcStart, double srcEnd, double speed) {
+        return proxyKey(f, srcStart, srcEnd, speed, 0, 0, 1, 1, "");
+    }
+
+    private String clipProxyKey(Clip c, File src, double s0, double s1, double speed) {
+        String fmt = verticalProject ? (verticalCrop ? "v9c" : "v9f") : "h16f";
+        return proxyKey(src, s0, s1, speed, c.cropX, c.cropY, c.cropW, c.cropH, fmt);
     }
 
     private static File proxyFileFor(String key) {
@@ -2632,7 +3074,7 @@ public class ZimCut extends JFrame {
         File src = c.srcFile != null ? c.srcFile : c.file;
         double s0 = Math.max(0, c.srcStart);
         double s1 = c.srcEnd > s0 ? c.srcEnd : s0 + Math.max(MIN_CLIP, c.len());
-        return proxyFileFor(proxyKey(src, s0, s1, c.speedApplied));
+        return proxyFileFor(clipProxyKey(c, src, s0, s1, c.speedApplied));
     }
 
     // готовый прокси видео на наложении — тоже без оглядки на переключатель
@@ -2746,6 +3188,7 @@ public class ZimCut extends JFrame {
         if (changed) {
             invalidateScrub();   // следующий кадр и скрабы пойдут уже по новому способу
             restartStreamForProxy();   // переключение на лету: звук не рвётся, кадр может моргнуть
+            grabStill(playheadVideo);   // кадр перерисовываем сразу: с заливкой/без неё
             if (previewArea != null) previewArea.repaint();
         }
         // включили, а чего-то не хватает (новый блок, поменяли обрезку/скорость) — дособерём
@@ -2851,10 +3294,10 @@ public class ZimCut extends JFrame {
                     double s0 = Math.max(0, c.srcStart);
                     double s1 = c.srcEnd > s0 ? c.srcEnd : s0 + Math.max(MIN_CLIP, c.len());
                     double sp = Math.max(0.01, c.speedApplied);
-                    String key = proxyKey(src, s0, s1, sp);
+                    String key = clipProxyKey(c, src, s0, s1, sp);
                     needed.add(key);
                     setBusyProgress((int) Math.round((n - 1) * 100.0 / Math.max(1, total)));
-                    makeProxy(dir, src, s0, s1, sp, key, n, total);
+                    makeProxy(dir, src, s0, s1, sp, key, n, total, c);
                 }
                 for (TextClip t : ovs) {
                     if (proxyCanceled || bakeCanceled) break;
@@ -2866,7 +3309,7 @@ public class ZimCut extends JFrame {
                     String key = proxyKey(t.image, 0, s1, sp);
                     needed.add(key);
                     setBusyProgress((int) Math.round((n - 1) * 100.0 / Math.max(1, total)));
-                    makeProxy(dir, t.image, 0, s1, sp, key, n, total);
+                    makeProxy(dir, t.image, 0, s1, sp, key, n, total, null);
                 }
                 if (!proxyCanceled && !bakeCanceled) cleanStaleProxies(needed);
             } finally {
@@ -2875,6 +3318,7 @@ public class ZimCut extends JFrame {
                     if (!silent) hideBusy();
                     invalidateScrub();   // скраб теперь пойдёт по прокси, кадр не трогаем
                     restartStreamForProxy();   // и плей тоже — без паузы
+                    grabStill(playheadVideo);   // свежий кадр уже с заливкой
                     updateProxyBtnState();   // всё собралось — стрелка станет зелёной
                 });
             }
@@ -2909,7 +3353,7 @@ public class ZimCut extends JFrame {
     }
 
     private void makeProxy(String dir, File file, double s0, double s1, double speed, String key,
-                           int pn, int pall) {
+                           int pn, int pall, Clip clip) {
         File tmp = null;
         try {
             if (proxyCanceled || bakeCanceled) return;
@@ -2931,9 +3375,32 @@ public class ZimCut extends JFrame {
             cmd.add("-i");
             cmd.add(file.getAbsolutePath());
             cmd.add("-an");
-            StringBuilder vf = new StringBuilder(
-                    "scale=w='min(960,iw)':h='min(540,ih)':force_original_aspect_ratio=decrease,");
-            vf.append("scale=trunc(iw/2)*2:trunc(ih/2)*2");
+            StringBuilder vf = new StringBuilder();
+            if (clip != null) {
+                // прокси видео-блока — это готовый кадр проекта: кроп блока + заливка/вписывание
+                // (после включения прокси-плея заливка видна и в превью)
+                int pw = proxyW(), ph = proxyH();
+                if (croppedClip(clip)) vf.append(cropFilter(clip)).append(',');
+                if (fillNeeded(clip, file, dir, pw / (double) ph)) {
+                    int sw = Math.max(2, ((pw / 8) / 2) * 2);
+                    int sh = Math.max(2, ((ph / 8) / 2) * 2);
+                    vf.append("split=2[bgs][fgs];");
+                    vf.append("[bgs]scale=").append(pw).append(":").append(ph)
+                            .append(":force_original_aspect_ratio=increase,crop=").append(pw).append(":").append(ph)
+                            .append(",scale=").append(sw).append(":").append(sh).append(":flags=area,gblur=sigma=3")
+                            .append(",scale=").append(pw).append(":").append(ph).append(":flags=bilinear[bgb];");
+                    vf.append("[fgs]scale=").append(pw).append(":").append(ph)
+                            .append(":force_original_aspect_ratio=decrease:force_divisible_by=2[fgc];");
+                    vf.append("[bgb][fgc]overlay=(W-w)/2:(H-h)/2,setsar=1");
+                } else {
+                    vf.append("scale=").append(pw).append(":").append(ph)
+                            .append(":force_original_aspect_ratio=increase,crop=").append(pw).append(":").append(ph)
+                            .append(",setsar=1");
+                }
+            } else {
+                vf.append("scale=w='min(960,iw)':h='min(540,ih)':force_original_aspect_ratio=decrease,");
+                vf.append("scale=trunc(iw/2)*2:trunc(ih/2)*2");
+            }
             if (Math.abs(speed - 1.0) > 0.001) vf.append(",setpts=PTS/").append(fmtNum(speed));
             vf.append(",fps=30");
             cmd.add("-vf");
@@ -3180,6 +3647,7 @@ public class ZimCut extends JFrame {
 
     // ---------- микрофон: пишем со встроенного драйвера Windows, без обработки ----------
     private void toggleMic() {
+        if (!projectOpen) return;   // стартовый экран — записывать некуда
         if (micRecording) stopMicRecording(true);
         else startMicRecording();
     }
@@ -3987,7 +4455,9 @@ public class ZimCut extends JFrame {
             cropOrigText = null;
         }
         if (cropBtn instanceof FlatButton) ((FlatButton) cropBtn).setActive(cropMode);
+        invalidateScrub();
         if (previewArea != null) previewArea.repaint();
+        grabStill(playheadVideo);   // в обрезке — сырой кадр источника, после неё — готовый кадр проекта
     }
 
     // один шаг undo на всю сессию обрезки — Ctrl+Z возвращает к состоянию до неё
@@ -4023,7 +4493,9 @@ public class ZimCut extends JFrame {
         cropOrigText = null;
         if (cropBtn instanceof FlatButton) ((FlatButton) cropBtn).setActive(false);
         if (currentProjectFile != null) writeProject(currentProjectFile, false);
+        invalidateScrub();
         if (previewArea != null) previewArea.repaint();
+        grabStill(playheadVideo);
     }
 
     private void cancelCropMode() {
@@ -4032,7 +4504,9 @@ public class ZimCut extends JFrame {
         revertCrop();
         cropOrigText = null;
         if (cropBtn instanceof FlatButton) ((FlatButton) cropBtn).setActive(false);
+        invalidateScrub();
         if (previewArea != null) previewArea.repaint();
+        grabStill(playheadVideo);
     }
 
     // кнопка всегда отражает реальное состояние режима
@@ -4076,6 +4550,8 @@ public class ZimCut extends JFrame {
         if (cropMode && !valid) {
             cropMode = false;
             revertCrop();
+            invalidateScrub();
+            grabStill(playheadVideo);
             if (previewArea != null) previewArea.repaint();
         }
         if (cropBtn instanceof FlatButton) {
@@ -5315,6 +5791,11 @@ public class ZimCut extends JFrame {
         // его в самый конец дорожки — и голос после рендера «пропадал»
         nc.freePos = c.freePos;
         nc.pos = c.pos;
+        // обрезка блока (ручная или авто под 9:16) — часть блока, эффект её не снимает
+        nc.cropX = c.cropX;
+        nc.cropY = c.cropY;
+        nc.cropW = c.cropW;
+        nc.cropH = c.cropH;
 
         ensureThumb(nc);
         ensureWav(nc);
@@ -5527,8 +6008,8 @@ public class ZimCut extends JFrame {
         double fi = Math.min(c.fadeInApplied, dur);
         double fo = Math.min(c.fadeOutApplied, dur);
         StringBuilder vf = new StringBuilder(
-                "scale=1280:720:force_original_aspect_ratio=decrease,"
-                        + "pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30");
+                "scale=" + previewW() + ":" + previewH() + ":force_original_aspect_ratio=decrease,"
+                        + "pad=" + previewW() + ":" + previewH() + ":(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30");
         if (fi > 0) vf.append(",fade=t=in:st=0:d=").append(fmtNum(fi));
         if (fo > 0) {
             vf.append(",fade=t=out:st=").append(fmtNum(Math.max(0, dur - fo)))
@@ -5609,9 +6090,12 @@ public class ZimCut extends JFrame {
         private String loaded;
 
         CoverThumb() {
-            setPreferredSize(new Dimension(52, 29));
-            setMinimumSize(new Dimension(52, 29));
-            setMaximumSize(new Dimension(52, 29));
+            // мини-превью в пропорциях проекта: вертикаль — 9:16, горизонталь — 16:9
+            int tw = verticalProject ? 29 : 52;
+            int th = verticalProject ? 52 : 29;
+            setPreferredSize(new Dimension(tw, th));
+            setMinimumSize(new Dimension(tw, th));
+            setMaximumSize(new Dimension(tw, th));
             setOpaque(false);
         }
 
@@ -5967,18 +6451,78 @@ public class ZimCut extends JFrame {
     // Ctrl+Shift+G — сохранить текущий кадр превью в Videos\ZimCut\Previews
     // собранный кадр превью: кадр + переходы/фейды + наложения + текст (maxW=0 — без масштаба)
     private BufferedImage composePreviewImage(int maxW) {
+        return composeFrameImage(maxW, false);
+    }
+
+    // кадр для Ctrl+Shift+C/G: ВСЕГДА отрендеренный кадр проекта (кроп + заливка как в финале),
+    // кроме режима ручной обрезки — там нужен сырой кадр, который видит пользователь
+    private BufferedImage composeRenderedImage(int maxW) {
+        return composeFrameImage(maxW, true);
+    }
+
+    // настоящий кадр проекта в точке плейхеда: кроп + заливка + масштаб как в рендере
+    private BufferedImage renderStillFrameImage() {
+        try {
+            if (cropUiRaw()) return null;   // ручная обрезка — берём сырой кадр превью
+            Clip c = clipAt(videoClips, playheadVideo);
+            if (c == null) return null;
+            String dir = resolveFfmpegDir();
+            if (dir == null) return null;
+            File src = c.photo ? (c.srcFile != null ? c.srcFile : c.file) : c.file;
+            if (src == null || !src.exists()) return null;
+
+            int w = previewW(), h = previewH();
+            double local = Math.max(0, playheadVideo - clipStart(videoClips, c));
+            double sp = Math.max(0.01, c.speedApplied);
+            double at;
+            if (c.photo) at = 0;
+            else if (isBaked(c)) at = Math.max(0, clipFileOffset(c) + local * sp);
+            else at = Math.max(0, c.start + local * sp);
+
+            StringBuilder vf = new StringBuilder();
+            if (croppedClip(c)) vf.append(cropFilter(c)).append(',');
+            if (fillNeeded(c, src, dir, w / (double) h)) {
+                int sw = Math.max(2, ((w / 8) / 2) * 2);
+                int sh = Math.max(2, ((h / 8) / 2) * 2);
+                vf.append("split=2[bgs][fgs];");
+                vf.append("[bgs]scale=").append(w).append(":").append(h)
+                        .append(":force_original_aspect_ratio=increase,crop=").append(w).append(":").append(h)
+                        .append(",scale=").append(sw).append(":").append(sh).append(":flags=area,gblur=sigma=3")
+                        .append(",scale=").append(w).append(":").append(h).append(":flags=bilinear[bgb];");
+                vf.append("[fgs]scale=").append(w).append(":").append(h)
+                        .append(":force_original_aspect_ratio=decrease:force_divisible_by=2[fgc];");
+                vf.append("[bgb][fgc]overlay=(W-w)/2:(H-h)/2,setsar=1");
+            } else {
+                vf.append("scale=").append(w).append(":").append(h)
+                        .append(":force_original_aspect_ratio=increase,crop=").append(w).append(":").append(h)
+                        .append(",setsar=1");
+            }
+            byte[] bytes = grabFrameCapped(dir, src, at, vf.toString(), 2);
+            if (bytes.length == 0) return null;
+            return ImageIO.read(new ByteArrayInputStream(bytes));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private BufferedImage composeFrameImage(int maxW, boolean useRender) {
         try {
             Image base = null;
+            boolean baseCanvas = false;
             Clip cur = clipAt(videoClips, playheadVideo);
-            if (cur != null && cur.photo) base = photoSource(cur);
-            else if (frameFresh) base = previewFrame;
-
-            int w = 1280;
-            int h = 720;
-            if (base != null && base.getWidth(null) > 0 && base.getHeight(null) > 0) {
-                w = base.getWidth(null);
-                h = base.getHeight(null);
+            BufferedImage still = useRender ? renderStillFrameImage() : null;
+            if (still != null) {
+                base = still;
+                baseCanvas = true;   // готовый кадр проекта — уже с кропом и полями
+            } else if (cur != null && cur.photo) base = photoSource(cur);
+            else if (frameFresh) {
+                base = previewFrame;
+                baseCanvas = previewFrameCanvas;
             }
+
+            // кадр проекта — всегда под формат проекта (1280x720 или 720x1280)
+            int w = previewW();
+            int h = previewH();
             if (maxW > 0 && w > maxW) {
                 h = Math.max(1, (int) Math.round(h * (double) maxW / w));
                 w = maxW;
@@ -5993,38 +6537,43 @@ public class ZimCut extends JFrame {
             g.fillRect(0, 0, w, h);
 
             if (base != null) {
-                // кадр 16:9 уже с паддингом; фото вписываем по пропорциям
                 int iw = base.getWidth(null);
                 int ih = base.getHeight(null);
                 g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
                         RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                // обрезка: превью режет кадр на экране — сохранённый кадр режем так же,
-                // иначе выбранный из обрезанного блока кадр сохраняется необрезанным
-                double cx0 = 0, cy0 = 0, cw0 = 1, ch0 = 1;
-                if (cur != null) {
-                    cx0 = cur.cropX;
-                    cy0 = cur.cropY;
-                    cw0 = cur.cropW;
-                    ch0 = cur.cropH;
-                }
-                boolean croppedNow = cw0 < 0.9999 || ch0 < 0.9999
-                        || cx0 > 0.0001 || cy0 > 0.0001;
-                if (croppedNow) {
-                    int sx = Math.max(0, (int) Math.round(cx0 * iw));
-                    int sy = Math.max(0, (int) Math.round(cy0 * ih));
-                    int sw = Math.max(1, (int) Math.round(cw0 * iw));
-                    int sh = Math.max(1, (int) Math.round(ch0 * ih));
-                    if (sx + sw > iw) sw = iw - sx;
-                    if (sy + sh > ih) sh = ih - sy;
-                    if (sw < 1) sw = 1;
-                    if (sh < 1) sh = 1;
-                    // как в превью: обрезанный кусок растягивается на весь кадр
-                    g.drawImage(base, 0, 0, w, h, sx, sy, sx + sw, sy + sh, null);
-                } else {
-                    double sc = Math.min(w / (double) iw, h / (double) ih);
-                    int dw = Math.max(1, (int) Math.round(iw * sc));
-                    int dh = Math.max(1, (int) Math.round(ih * sc));
-                    g.drawImage(base, (w - dw) / 2, (h - dh) / 2, dw, dh, null);
+                if (baseCanvas) {
+                    // готовый кадр проекта (прокси/скраб) — уже с кропом и полями
+                    g.drawImage(base, 0, 0, w, h, null);
+                } else if (iw > 0 && ih > 0) {
+                    // обрезка: превью режет кадр на экране — сохранённый кадр режем так же,
+                    // иначе выбранный из обрезанного блока кадр сохраняется необрезанным
+                    double cx0 = 0, cy0 = 0, cw0 = 1, ch0 = 1;
+                    if (cur != null) {
+                        cx0 = cur.cropX;
+                        cy0 = cur.cropY;
+                        cw0 = cur.cropW;
+                        ch0 = cur.cropH;
+                    }
+                    boolean croppedNow = cw0 < 0.9999 || ch0 < 0.9999
+                            || cx0 > 0.0001 || cy0 > 0.0001;
+                    int sx = 0, sy = 0, sw = iw, sh = ih;
+                    if (croppedNow) {
+                        sx = Math.max(0, (int) Math.round(cx0 * iw));
+                        sy = Math.max(0, (int) Math.round(cy0 * ih));
+                        sw = Math.max(1, (int) Math.round(cw0 * iw));
+                        sh = Math.max(1, (int) Math.round(ch0 * ih));
+                        if (sx + sw > iw) sw = iw - sx;
+                        if (sy + sh > ih) sh = ih - sy;
+                        if (sw < 1) sw = 1;
+                        if (sh < 1) sh = 1;
+                    }
+                    // как в превью: вписываем по центру, без растяжения
+                    double sc = Math.min(w / (double) sw, h / (double) sh);
+                    int dw = Math.max(1, (int) Math.round(sw * sc));
+                    int dh = Math.max(1, (int) Math.round(sh * sc));
+                    g.drawImage(base, (w - dw) / 2, (h - dh) / 2,
+                            (w - dw) / 2 + dw, (h - dh) / 2 + dh,
+                            sx, sy, sx + sw, sy + sh, null);
                 }
             }
 
@@ -6094,7 +6643,7 @@ public class ZimCut extends JFrame {
 
     private void savePreviewImage() {
         try {
-            BufferedImage bi = composePreviewImage(0);
+            BufferedImage bi = composeRenderedImage(0);   // всегда отрендеренный кадр проекта
             if (bi == null) return;
 
             File dir = new File(DIR_PREVIEWS);
@@ -6115,9 +6664,10 @@ public class ZimCut extends JFrame {
     }
 
     private void grabCoverFromPreview() {
-        // обложка — это ровно то, что видно в превью: кадр + обрезка + переходы + наложения
+        // обложка — ровно отрендеренный кадр проекта (кроп + заливка + наложения),
+        // в режиме обрезки — то, что видно в превью
         if (clipAt(videoClips, playheadVideo) == null && previewFrame == null) return;
-        BufferedImage bi = composePreviewImage(0);
+        BufferedImage bi = composeRenderedImage(0);
         if (bi == null) return;
         try {
             File dir = new File(DIR_COVERS);
@@ -6244,6 +6794,7 @@ public class ZimCut extends JFrame {
     }
 
     private void showExport() {
+        if (!projectOpen) return;   // стартовый экран — экспортировать нечего
         renderDoneThisSession = false;   // новое открытие окна — рендер снова доступен
         if (exportDialog == null || !exportDialog.isDisplayable()) {
             exportDialog = new JDialog(this, T("Export settings", "Настройки экспорта"), false);
@@ -6267,7 +6818,9 @@ public class ZimCut extends JFrame {
             codecDd = new Dropdown(new String[]{"H.264", "H.265", "VP9"}, "H.264");
             fpsDd = new Dropdown(new String[]{T("Source", "Оригинал"), "24", "30", "60"},
                     T("Source", "Оригинал"));
-            resDd = new Dropdown(new String[]{T("Source", "Оригинал"), "1920x1080", "1280x720", "854x480"},
+            resDd = new Dropdown(verticalProject
+                    ? new String[]{T("Source", "Оригинал"), "1080x1920", "720x1280", "480x854"}
+                    : new String[]{T("Source", "Оригинал"), "1920x1080", "1280x720", "854x480"},
                     T("Source", "Оригинал"));
             qualityDd = new Dropdown(new String[]{"High", "Medium", "Low"}, "High");
             audioDd = new Dropdown(new String[]{"320 kbps", "192 kbps", "128 kbps"}, "192 kbps");
@@ -6297,7 +6850,7 @@ public class ZimCut extends JFrame {
             thumbWrap.setOpaque(false);
             thumbWrap.add(coverThumb);
             coverLine1.add(thumbWrap, BorderLayout.CENTER);
-            coverLine1.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
+            coverLine1.setMaximumSize(new Dimension(Integer.MAX_VALUE, verticalProject ? 58 : 34));
 
             // подпись обложки — по центру окна, той же строкой
             exportCoverLbl = label(T("not chosen", "не выбрано"), MUTED, 11, false);
@@ -6312,7 +6865,7 @@ public class ZimCut extends JFrame {
 
             JPanel coverRow = new JPanel(new BorderLayout(10, 0));
             coverRow.setOpaque(false);
-            coverRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 58));
+            coverRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, verticalProject ? 82 : 58));
             JLabel coverName = label(T("Cover", "Обложка"), MUTED, 12, false);
             coverName.setPreferredSize(new Dimension(90, 20));
             coverRow.add(coverName, BorderLayout.WEST);
@@ -6751,10 +7304,16 @@ public class ZimCut extends JFrame {
             } catch (Exception ignored) {
             }
         } else {
-            // «Source»: холст проекта — всегда 16:9, как в превью (иначе наложения уезжают)
+            // «Оригинал»: холст проекта — под его формат (16:9 или 9:16), как в превью
             int[] sz = firstVideoSize(clips);
-            rs.w = sz[0];
-            rs.h = Math.max(2, (int) Math.round(rs.w * 9.0 / 16.0));
+            int basis = Math.max(sz[0], sz[1]);
+            if (verticalProject) {
+                rs.h = Math.max(2, basis);
+                rs.w = Math.max(2, (int) Math.round(basis * 9.0 / 16.0));
+            } else {
+                rs.w = Math.max(2, basis);
+                rs.h = Math.max(2, (int) Math.round(basis * 9.0 / 16.0));
+            }
         }
 
         String fpsV = fpsDd == null ? "Source" : fpsDd.getValue();
@@ -6827,7 +7386,7 @@ public class ZimCut extends JFrame {
                 }
             }
         }
-        return new int[]{1280, 720};
+        return verticalProject ? new int[]{720, 1280} : new int[]{1280, 720};
     }
 
     private int firstVideoFps(List<Clip> clips) {
@@ -6961,7 +7520,7 @@ public class ZimCut extends JFrame {
                 .append(i > 0 && clips.get(i - 1).transitionAfter).append('|')
                 .append(i < clips.size() - 1).append('|')
                 .append(rs.w).append('x').append(rs.h).append('@').append(rs.fps)
-                .append('|').append(rs.crf).append('|').append(rs.ar).append("|v2");
+                .append('|').append(rs.crf).append('|').append(rs.ar).append("|v3");
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
             byte[] dg = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
@@ -7157,20 +7716,34 @@ public class ZimCut extends JFrame {
         }
 
         StringBuilder vf = new StringBuilder("[" + vI + ":v]");
-        boolean cropped = c.cropW < 0.9999 || c.cropH < 0.9999
-                || c.cropX > 0.0001 || c.cropY > 0.0001;
-        if (cropped) {
-            vf.append("crop=w=floor(iw*").append(fmtNum(c.cropW)).append("/2)*2")
-                    .append(":h=floor(ih*").append(fmtNum(c.cropH)).append("/2)*2")
-                    .append(":x=iw*").append(fmtNum(c.cropX))
-                    .append(":y=ih*").append(fmtNum(c.cropY)).append(",")
-                    .append("scale=").append(rs.w).append(":").append(rs.h)
-                    .append(":force_original_aspect_ratio=disable,");
+        boolean cropped = croppedClip(c);
+        // вход — уже готовый кадр проекта (прокси): ни кроп, ни заливка не нужны
+        boolean proxyIn = pxExport != null;
+        if (proxyIn) {
+            vf.append("scale=").append(rs.w).append(":").append(rs.h).append(",");
         } else {
-            vf.append("scale=").append(rs.w).append(":").append(rs.h)
-                    .append(":force_original_aspect_ratio=decrease,")
-                    .append("pad=").append(rs.w).append(":").append(rs.h)
-                    .append(":(ow-iw)/2:(oh-ih)/2,");
+            if (cropped) vf.append(cropFilter(c)).append(',');
+            // ЗАЛИВКА: пропорции содержимого не совпадают с кадром проекта —
+            // видео встаёт по центру, пустое место закрывает размытая копия кадра
+            // (оттенок берётся из цвета самого кадра). Если пропорции совпадают —
+            // растягиваем с запасом и режем по центру: без полей и без размытия
+            if (fillNeeded(c, src, dir, rs.w / (double) rs.h)) {
+                int sw = Math.max(2, ((rs.w / 8) / 2) * 2);
+                int sh = Math.max(2, ((rs.h / 8) / 2) * 2);
+                vf.append("split=2[bgs][fgs];");
+                vf.append("[bgs]scale=").append(rs.w).append(":").append(rs.h)
+                        .append(":force_original_aspect_ratio=increase,crop=").append(rs.w).append(":").append(rs.h)
+                        .append(",scale=").append(sw).append(":").append(sh).append(":flags=area,gblur=sigma=3")
+                        .append(",scale=").append(rs.w).append(":").append(rs.h).append(":flags=bilinear[bgb];");
+                vf.append("[fgs]scale=").append(rs.w).append(":").append(rs.h)
+                        .append(":force_original_aspect_ratio=decrease:force_divisible_by=2[fgc];");
+                vf.append("[bgb][fgc]overlay=(W-w)/2:(H-h)/2[vx];");
+                vf.append("[vx]");
+            } else {
+                vf.append("scale=").append(rs.w).append(":").append(rs.h)
+                        .append(":force_original_aspect_ratio=increase,crop=").append(rs.w).append(":").append(rs.h)
+                        .append(",");
+            }
         }
         vf.append("setsar=1,fps=").append(rs.fps).append(",format=yuv420p,setpts=PTS-STARTPTS");
         if (i > 0 && clips.get(i - 1).transitionAfter) {
@@ -7342,9 +7915,9 @@ public class ZimCut extends JFrame {
     // блок без кропа (кроп по долям от прокси съест качество) и прокси целый
     private File proxyForExport(Clip c, RenderSettings rs, double len, String dir) {
         if (c == null || c.photo || c.file == null) return null;
-        if (rs.w > 960 || rs.h > 540) return null;
-        if (c.cropW < 0.9999 || c.cropH < 0.9999 || c.cropX > 0.0001 || c.cropY > 0.0001) return null;
-        File px = proxyReady(c);
+        if (rs.w > proxyW() || rs.h > proxyH()) return null;
+        if (Math.abs(rs.w / (double) rs.h - canvasAspect()) > 0.01) return null;
+        File px = proxyReady(c);   // прокси уже собран под формат проекта: кроп и заливка внутри
         if (px == null) return null;
         double d = probeDuration(px, dir);
         if (d <= 0.05) return null;
@@ -8168,7 +8741,7 @@ public class ZimCut extends JFrame {
     }
 
     // рендер одной части с прогрессом: процент блока показываем, только если
-    // блок рендерится дольше минуты (короткие блоки не мигают цифрами)
+    // блок рендерится дольше 20 секунд (короткие блоки не мигают цифрами)
     private String runFfmpegPartProgress(List<String> cmd, double total, int pn, int pall) {
         try {
             if (renderCanceled) return "cancelled";
@@ -8216,7 +8789,7 @@ public class ZimCut extends JFrame {
                                 lastMove = System.currentTimeMillis();
                             }
                             double frac = Math.min(0.99, us / 1000000.0 / total);
-                            if (System.currentTimeMillis() - partStart >= 60000) {
+                            if (System.currentTimeMillis() - partStart >= 20000) {
                                 final int bpct = (int) Math.round(frac * 100);
                                 final int allPct = (int) Math.round(((pn - 1) + frac) / Math.max(1, pall) * 100);
                                 SwingUtilities.invokeLater(() -> {
@@ -8366,6 +8939,19 @@ public class ZimCut extends JFrame {
                         "Не переименовывай .zim вручную: история отмены и страховочные копии привязаны к имени файла, а открытый проект продолжает сохраняться по старому пути (появляется дубль). Нужно другое имя — переименовывай только с закрытым проектом."),
                 T("If a project file is gone from disk, a grey «Missing files!» line appears under the project name, and the Render button in the export window turns red and stays disabled.",
                         "Если файл проекта пропал с диска, под именем проекта появляется серая надпись «Отсутствуют файлы!», а кнопка «Рендер» в окне экспорта краснеет и не нажимается.")
+        });
+
+        guideSection(sb, T("PROJECT FORMAT", "ФОРМАТ ПРОЕКТА"), new String[]{
+                T("Ctrl+N asks for the format: horizontal 16:9 or vertical 9:16. A vertical project also asks how to fit the video: crop or fill.",
+                        "Ctrl+N спрашивает формат: горизонтальный 16:9 или вертикальный 9:16. Для вертикального — ещё и как вписать видео: обрезка или заливка."),
+                T("Without a project the window shows a hint instead of the tracks: Ctrl+N — create, Ctrl+O — open.",
+                        "Без проекта вместо дорожек показывается подсказка: Ctrl+N — создать, Ctrl+O — открыть."),
+                T("Fill: the video stays centred, the empty space gets a blurred copy of the frame, so the hue follows the video. In the preview the fill appears once the proxy is built (Ctrl+Shift+P).",
+                        "Заливка: видео стоит по центру, пустое место заполняет размытая копия кадра, поэтому оттенок меняется вместе с видео. В превью заливка видна после сборки прокси (Ctrl+Shift+P)."),
+                T("Vertical + crop: every new block is cropped to 9:16 in the centre at the largest size and fills the whole screen. The CROP button (C) still lets you adjust it by hand.",
+                        "Вертикаль + обрезка: каждый новый блок сразу режется по центру под 9:16 максимально крупно и занимает весь экран. Кнопка ОБРЕЗКА (C) по-прежнему даёт поправить вручную."),
+                T("Nothing is ever stretched: a custom-size video keeps its proportions and touches the frame edges, the rest is filled.",
+                        "Ничего не растягивается: видео любого разрешения сохраняет пропорции и касается краёв кадра, остальное закрывает заливка.")
         });
 
         guideSection(sb, T("BLOCKS", "БЛОКИ"), new String[]{
@@ -8529,8 +9115,8 @@ public class ZimCut extends JFrame {
                         "Формат, кодек, FPS, разрешение, качество и битрейт идут в файл; «Оригинал» берёт значения исходника."),
                 T("Two stages: «Part 1: 3/26» renders block by block, «Part 2: 45%» is the final pass with overlays and sound. Unchanged blocks come from the cache.",
                         "Два этапа: «Часть 1: 3/26» — блоки по очереди, «Часть 2: 45%» — финальный проход с наложениями и звуком. Неизменённые блоки берутся из кэша."),
-                T("A block that renders longer than a minute shows its own percentage («Part 1: 3/26 — 47%»); the next block starts counting from scratch.",
-                        "Блок, который рендерится дольше минуты, показывает свой процент («Часть 1: 3/26 — 47%»); на следующем блоке счёт начинается заново."),
+                T("A block that renders longer than 20 seconds shows its own percentage («Part 1: 3/26 — 47%»); the next block starts counting from scratch.",
+                        "Блок, который рендерится дольше 20 секунд, показывает свой процент («Часть 1: 3/26 — 47%»); на следующем блоке счёт начинается заново."),
                 T("Audio longer than video — black padding, the sound is never cut. You can keep working while it renders.",
                         "Аудио длиннее видео — чёрные кадры, звук не режется. Пока идёт рендер, можно работать."),
                 T("After a successful render «Render» goes off — reopen the window for another one. Files are video 1, video 2…; «Open folder» selects the last one.",
@@ -9442,30 +10028,343 @@ public class ZimCut extends JFrame {
 
     private void newProject() {
         if (rendering) return;
+        // сначала — формат: горизонтальный 16:9 или вертикальный 9:16 (у вертикального — обрезка или заливка)
+        askProjectFormat(fmt -> {
+            if (fmt == null) return;
+            startNewProject(fmt[0] != 0, fmt[1] != 0);
+        });
+    }
 
-        // empty project: nothing to create, silently do nothing
-        if (projectEmpty()) return;
-
+    // после выбора формата: сохранить/спросить и создать
+    private void startNewProject(boolean vertical, boolean crop) {
+        if (!projectOpen || (projectEmpty() && currentProjectFile == null)) {
+            doNewProject(vertical, crop);
+            return;
+        }
         // current project has a file: save it + safety copy, then start fresh
         if (currentProjectFile != null && currentProjectFile.exists()) {
             writeProject(currentProjectFile, false);
             backupProjectFile(currentProjectFile);
-            doNewProject();
+            doNewProject(vertical, crop);
             return;
         }
-
         // unsaved project: ask in our own window (Esc = cancel, Ctrl+S = save, Ctrl+Z = no save)
         askNewProject(r -> {
             if (r == null || r == 0) return;
-            if (r == 1) saveProject(this::doNewProject);
-            else doNewProject();
+            if (r == 1) saveProject(() -> doNewProject(vertical, crop));
+            else doNewProject(vertical, crop);
         });
     }
 
-    private void doNewProject() {
+    // окно выбора формата нового проекта: два шага — формат, потом режим вертикального
+    private void askProjectFormat(final java.util.function.Consumer<int[]> cb) {
+        final JDialog d = new JDialog(this, T("New project", "Новый проект"), false);
+        d.setResizable(false);
+        final JPanel content = dialogContent();
+
+        final CardLayout cl = new CardLayout();
+        final JPanel pages = new JPanel(cl);
+        pages.setOpaque(false);
+        pages.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        // ---------- шаг 1: формат ----------
+        JPanel pFmt = new JPanel();
+        pFmt.setLayout(new BoxLayout(pFmt, BoxLayout.Y_AXIS));
+        pFmt.setOpaque(false);
+
+        JLabel t1 = label(T("Project format", "Формат проекта"), TEXT, 14, true);
+        t1.setAlignmentX(Component.CENTER_ALIGNMENT);
+        JLabel h1 = label(T("Choose how the finished video will look",
+                "Выбери, как будет выглядеть готовое видео"), MUTED, 11, false);
+        h1.setAlignmentX(Component.CENTER_ALIGNMENT);
+        pFmt.add(t1);
+        pFmt.add(Box.createVerticalStrut(4));
+        pFmt.add(h1);
+        pFmt.add(Box.createVerticalStrut(14));
+
+        JPanel cards = new JPanel(new FlowLayout(FlowLayout.CENTER, 26, 0));
+        cards.setOpaque(false);
+        cards.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JButton horiz = modeButton(T("Horizontal 16:9", "Горизонтальный 16:9"), null, ICON_H, 200, 132, 92);
+        horiz.addActionListener(e -> {
+            d.dispose();
+            if (cb != null) cb.accept(new int[]{0, 0});
+        });
+        JButton vert = modeButton(T("Vertical 9:16", "Вертикальный 9:16"), null, ICON_V, 200, 132, 92);
+        vert.addActionListener(e -> cl.show(pages, "mode"));
+
+        cards.add(horiz);
+        cards.add(vert);
+        pFmt.add(cards);
+        pFmt.add(Box.createVerticalStrut(10));
+
+        // ---------- шаг 2: режим вертикального ----------
+        JPanel pMode = new JPanel();
+        pMode.setLayout(new BoxLayout(pMode, BoxLayout.Y_AXIS));
+        pMode.setOpaque(false);
+
+        JLabel t2 = label(T("Vertical 9:16", "Вертикальный 9:16"), TEXT, 14, true);
+        t2.setAlignmentX(Component.CENTER_ALIGNMENT);
+        JLabel h2 = label(T("How should the video fit the vertical frame?",
+                "Как вписать видео в вертикальный кадр?"), MUTED, 11, false);
+        h2.setAlignmentX(Component.CENTER_ALIGNMENT);
+        pMode.add(t2);
+        pMode.add(Box.createVerticalStrut(4));
+        pMode.add(h2);
+        pMode.add(Box.createVerticalStrut(14));
+
+        JPanel modeCards = new JPanel(new FlowLayout(FlowLayout.CENTER, 26, 0));
+        modeCards.setOpaque(false);
+        modeCards.setAlignmentX(Component.CENTER_ALIGNMENT);
+
+        JButton crop = modeButton(T("Crop", "Обрезка"),
+                T("The video is cropped to 9:16 in the centre and fills the whole screen",
+                        "Видео обрежется по центру под 9:16 и займёт весь экран"), ICON_CROP, 238, 178, 84);
+        crop.addActionListener(e -> {
+            d.dispose();
+            if (cb != null) cb.accept(new int[]{1, 1});
+        });
+        JButton fill = modeButton(T("Fill", "Заливка"),
+                T("The video stays centred, the empty space gets a blurred copy of the frame",
+                        "Видео встанет по центру, пустое место заполнится размытым фоном из кадра"), ICON_FILL, 238, 178, 84);
+        fill.addActionListener(e -> {
+            d.dispose();
+            if (cb != null) cb.accept(new int[]{1, 0});
+        });
+        modeCards.add(crop);
+        modeCards.add(fill);
+        pMode.add(modeCards);
+        pMode.add(Box.createVerticalStrut(10));
+
+        JButton back = flat(T("← Back", "← Назад"), GRAY_BTN, TEXT, 120, 24);
+        back.setAlignmentX(Component.CENTER_ALIGNMENT);
+        back.addActionListener(e -> cl.show(pages, "fmt"));
+        pMode.add(back);
+
+        pages.add(pFmt, "fmt");
+        pages.add(pMode, "mode");
+        content.add(pages);
+
+        d.setContentPane(content);
+        d.pack();
+        d.setLocationRelativeTo(this);
+        blockFor(d);
+        d.setVisible(true);
+    }
+
+    // кнопка выбора (формат/режим): своя иконка и светлая подпись прямо на тёмном фоне,
+    // без рамок и плашек — только иконка и текст
+    private JButton modeButton(String title, String hint, int kind, int w, int h, int iconSize) {
+        String text = (hint == null || hint.isEmpty())
+                ? title
+                : "<html><div align='center'><b>" + escHtml(title)
+                + "</b><br><font color='#9AA0AA' size='2'>" + wrapHtml(hint, 27) + "</font></div></html>";
+        JButton b = new JButton(text);
+        final FormatIcon ic = new FormatIcon(kind, iconSize, iconSize);
+        b.setIcon(ic);
+        b.setVerticalTextPosition(SwingConstants.BOTTOM);
+        b.setHorizontalTextPosition(SwingConstants.CENTER);
+        b.setIconTextGap(8);
+        b.setFocusPainted(false);
+        b.setFocusable(false);
+        b.setContentAreaFilled(false);
+        b.setBorderPainted(false);
+        b.setOpaque(false);
+        b.setForeground(TEXT);
+        b.setFont(fontFor(title, 12, Font.BOLD));
+        b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        b.setBorder(BorderFactory.createEmptyBorder(4, 8, 4, 8));
+        b.setPreferredSize(new Dimension(w, h));
+        b.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseEntered(MouseEvent e) {
+                ic.setHot(true);
+                b.setForeground(GREEN);
+                b.repaint();
+            }
+
+            @Override
+            public void mouseExited(MouseEvent e) {
+                ic.setHot(false);
+                b.setForeground(TEXT);
+                b.repaint();
+            }
+        });
+        return b;
+    }
+
+    // надпись-заглушка по центру кадра с переносом по словам:
+    // в вертикальном кадре строка шире картинки и раньше обрезалась по краям
+    private void drawHintCentered(Graphics2D g2, String text, int x, int y, int pw, int ph) {
+        g2.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        FontMetrics fm = g2.getFontMetrics();
+        int maxW = Math.max(40, pw - 20);
+        List<String> lines = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        for (String word : text.split(" ")) {
+            if (word.isEmpty()) continue;
+            String test = cur.length() == 0 ? word : cur + " " + word;
+            if (fm.stringWidth(test) > maxW && cur.length() > 0) {
+                lines.add(cur.toString());
+                cur = new StringBuilder(word);
+            } else {
+                cur = new StringBuilder(test);
+            }
+        }
+        if (cur.length() > 0) lines.add(cur.toString());
+        int lh = fm.getHeight();
+        int total = lines.size() * lh;
+        int cy = y + (ph - total) / 2 + fm.getAscent();
+        for (String line : lines) {
+            g2.drawString(line, x + (pw - fm.stringWidth(line)) / 2, cy);
+            cy += lh;
+        }
+    }
+
+    private static String escHtml(String s) {
+        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    // перенос длинной подписи по словам под ширину карточки (Swing HTML сам не переносит)
+    private static String wrapHtml(String s, int maxChars) {
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        int lineLen = 0;
+        for (String w : s.split(" ")) {
+            if (w.isEmpty()) continue;
+            if (lineLen > 0 && lineLen + 1 + w.length() > maxChars) {
+                out.append("<br>");
+                lineLen = 0;
+            } else if (lineLen > 0) {
+                out.append(' ');
+                lineLen++;
+            }
+            out.append(escHtml(w));
+            lineLen += w.length();
+        }
+        return out.toString();
+    }
+
+    private static final int ICON_H = 0, ICON_V = 1, ICON_CROP = 2, ICON_FILL = 3;
+
+    // свои иконки выбора: формат кадра (16:9 / 9:16) и режим вертикального (обрезка / заливка)
+    private static final class FormatIcon implements Icon {
+        private final int kind, boxW, boxH;
+        private boolean hot;
+
+        FormatIcon(int kind, int boxW, int boxH) {
+            this.kind = kind;
+            this.boxW = boxW;
+            this.boxH = boxH;
+        }
+
+        void setHot(boolean v) {
+            hot = v;
+        }
+
+        public int getIconWidth() {
+            return boxW;
+        }
+
+        public int getIconHeight() {
+            return boxH;
+        }
+
+        public void paintIcon(Component c, Graphics g, int x, int y) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            Color line = hot ? GREEN : new Color(0xC9, 0xCE, 0xD6);
+            Color dark = new Color(0x2C, 0x30, 0x37);
+            Color vid = hot ? GREEN : new Color(0x9B, 0xD7, 0x9A);
+
+            int pad = 6;
+            int availW = boxW - pad * 2, availH = boxH - pad * 2;
+            double aspect = (kind == ICON_H) ? 16.0 / 9.0 : 9.0 / 16.0;
+            int w, h;
+            if (aspect >= 1) {
+                w = availW;
+                h = (int) Math.round(w / aspect);
+                if (h > availH) {
+                    h = availH;
+                    w = (int) Math.round(h * aspect);
+                }
+            } else {
+                h = availH;
+                w = (int) Math.round(h * aspect);
+                if (w > availW) {
+                    w = availW;
+                    h = (int) Math.round(w / aspect);
+                }
+            }
+            int rx = x + (boxW - w) / 2, ry = y + (boxH - h) / 2;
+
+            g2.setColor(dark);
+            g2.fillRoundRect(rx, ry, w, h, 10, 10);
+
+            if (kind == ICON_H || kind == ICON_V) {
+                // кадр нужных пропорций с треугольником «плей»
+                g2.setColor(line);
+                g2.setStroke(new BasicStroke(2f));
+                g2.drawRoundRect(rx, ry, w, h, 10, 10);
+                int cx = rx + w / 2, cy = ry + h / 2, s = Math.max(5, Math.min(w, h) / 4);
+                Polygon tri = new Polygon();
+                tri.addPoint(cx - s / 2, cy - s);
+                tri.addPoint(cx - s / 2, cy + s);
+                tri.addPoint(cx + s, cy);
+                g2.setColor(vid);
+                g2.fillPolygon(tri);
+            } else if (kind == ICON_CROP) {
+                // вертикальный кадр, внутри — широкое видео, края обрезаны (пунктир)
+                int bandH = Math.max(8, (int) Math.round(w * 9.0 / 16.0));
+                int by = ry + (h - bandH) / 2;
+                Shape oldClip = g2.getClip();
+                g2.setClip(rx + 2, ry + 2, Math.max(1, w - 4), Math.max(1, h - 4));
+                g2.setColor(new Color(0x50, 0x56, 0x5E));
+                g2.fillRect(rx - w, by, w * 3, bandH);
+                g2.setColor(vid);
+                g2.fillRect(rx, by, w, bandH);
+                g2.setClip(oldClip);
+                g2.setColor(line);
+                g2.setStroke(new BasicStroke(2f));
+                g2.drawRoundRect(rx, ry, w, h, 10, 10);
+                g2.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER,
+                        10f, new float[]{4f, 3f}, 0f));
+                g2.drawLine(rx + 1, ry + 4, rx + 1, ry + h - 4);
+                g2.drawLine(rx + w - 2, ry + 4, rx + w - 2, ry + h - 4);
+            } else {
+                // заливка: видео по центру, сверху и снизу — мягкие размытые полосы
+                int bandH = Math.max(8, (int) Math.round(w * 9.0 / 16.0));
+                int by = ry + (h - bandH) / 2;
+                int topH = Math.max(1, by - ry - 2);
+                int botH = Math.max(1, ry + h - 2 - (by + bandH));
+                g2.setPaint(new GradientPaint(0, ry + 2, new Color(0x6F, 0xA8, 0x6E),
+                        0, by, new Color(0x2C, 0x30, 0x37)));
+                g2.fillRect(rx + 2, ry + 2, Math.max(1, w - 4), topH);
+                g2.setPaint(new GradientPaint(0, by + bandH, new Color(0x6F, 0xA8, 0x6E),
+                        0, ry + h - 2, new Color(0x2C, 0x30, 0x37)));
+                g2.fillRect(rx + 2, by + bandH, Math.max(1, w - 4), botH);
+                g2.setColor(vid);
+                g2.fillRect(rx + 2, by, Math.max(1, w - 4), bandH);
+                g2.setColor(line);
+                g2.setStroke(new BasicStroke(2f));
+                g2.drawRoundRect(rx, ry, w, h, 10, 10);
+            }
+            g2.dispose();
+        }
+    }
+
+    private void doNewProject(boolean vertical, boolean crop) {
+        cancelCropMode();
         stopPlayback();
         stopAudio();
         micGhostEnd = 0;
+
+        verticalProject = vertical;
+        verticalCrop = vertical && crop;
+        updatePreviewHeadGap();
+        previewFrameCanvas = false;
+        lastGoodFrameCanvas = false;
 
         videoClips.clear();
         audioClips.clear();
@@ -9487,6 +10386,8 @@ public class ZimCut extends JFrame {
         zoom = 1.0;
         previewFrame = null;
         lastGoodFrame = null;
+        previewFrameCanvas = false;
+        lastGoodFrameCanvas = false;
         frameFresh = false;
         frameTarget = -1;
 
@@ -9505,6 +10406,7 @@ public class ZimCut extends JFrame {
         applyPanelState();
 
         refreshTimeline();
+        showEditor();   // проект создан — показываем редактор
         if (previewArea != null) previewArea.repaint();
     }
 
@@ -9594,6 +10496,8 @@ public class ZimCut extends JFrame {
         sb.append("fx=").append(effectsOpen ? 1 : 0).append('\n');
         sb.append("fl=").append(filesOpen ? 1 : 0).append('\n');
         sb.append("px=").append(proxyPlayOff ? 0 : 1).append('\n');   // положение прокси-плея
+        sb.append("fmt=").append(verticalProject ? "9x16" : "16x9").append('\n');   // формат проекта
+        sb.append("vm=").append(verticalCrop ? "crop" : "fill").append('\n');   // режим вертикального
         if (coverFile != null) sb.append("cover=").append(coverFile.getAbsolutePath()).append('\n');
         for (Clip c : videoClips) sb.append(clipLine("V", c)).append('\n');
         for (Clip c : audioClips) sb.append(clipLine("A", c)).append('\n');
@@ -9978,6 +10882,8 @@ public class ZimCut extends JFrame {
             cbText = null;
             cbSrcClip = null;
             cbSrcText = null;
+            verticalProject = false;   // старые проекты — горизонтальные 16:9 с заливкой
+            verticalCrop = false;
             double savedViewStart = -1;   // куда был прокручен таймлайн при сохранении
 
             for (String line : lines) {
@@ -10004,6 +10910,10 @@ public class ZimCut extends JFrame {
                 } else if (line.startsWith("ab=")) {
                     // какой набор аудиодорожки был открыт
                     audioBank = "2".equals(line.substring(3).trim()) ? 2 : 1;
+                } else if (line.startsWith("fmt=")) {
+                    verticalProject = "9x16".equals(line.substring(4).trim());
+                } else if (line.startsWith("vm=")) {
+                    verticalCrop = "crop".equals(line.substring(3).trim());
                 } else if (line.startsWith("cover=")) {
                     File cf = new File(line.substring(6).trim());
                     coverFile = cf.isFile() ? cf : null;
@@ -10190,11 +11100,15 @@ public class ZimCut extends JFrame {
             currentProjectFile = f;
             previewFrame = null;
             lastGoodFrame = null;
+            previewFrameCanvas = false;
+            lastGoodFrameCanvas = false;
             frameFresh = false;
             if (savedPreview != null) {
                 // сохранённый в проекте кадр показываем сразу, настоящий придёт следом
                 previewFrame = savedPreview;
                 lastGoodFrame = savedPreview;
+                previewFrameCanvas = true;   // кадр из проекта — уже под формат проекта
+                lastGoodFrameCanvas = true;
                 frameFresh = true;
             }
             readUndoHistory(f);
@@ -10221,6 +11135,7 @@ public class ZimCut extends JFrame {
             if (savedPreview != null && previewFrame == null) {
                 // проект без видео, но с наложением — кадр из проекта всё равно показываем
                 previewFrame = savedPreview;
+                previewFrameCanvas = true;
                 frameFresh = true;
             }
             // возвращаем горизонтальную прокрутку таймлайна — как было при сохранении
@@ -10231,6 +11146,7 @@ public class ZimCut extends JFrame {
             lastFrameRequest = 0;
             proxyPlayOff = !proxyOnSaved;   // состояние прокси-плея — как было при сохранении
             updateProxyBtnState();
+            showEditor();   // проект открыт — показываем редактор
             requestFrame(playheadVideo);
         } catch (Exception e) {
             showNote(T("Open", "Открытие"),
@@ -10431,6 +11347,7 @@ public class ZimCut extends JFrame {
     }
 
     private void importFile() {
+        if (!projectOpen) return;   // сначала новый проект (Ctrl+N) или открыть существующий (Ctrl+O)
         File dir = new File(OUT_DIR);
         pickFile("Import",
                 dir.exists() ? dir : new File(System.getProperty("user.home")),
@@ -10543,6 +11460,7 @@ public class ZimCut extends JFrame {
         }
 
         if (!photo) ensureWav(c);
+        if (!audio) applyAutoCropIfNeeded(c);   // вертикальный режим «обрезка» — сразу режем под 9:16
         refreshTimeline();
         if (photo) bakePhoto(c);
     }
@@ -10662,6 +11580,7 @@ public class ZimCut extends JFrame {
                 c.thumb = ImageIO.read(c.srcFile != null ? c.srcFile : c.file);
             } catch (Exception ignored) {
             }
+            finishPendingAutoCrop(c);   // размеры картинки теперь есть
             return;
         }
 
@@ -10675,6 +11594,7 @@ public class ZimCut extends JFrame {
                     final Image img = ImageIO.read(new ByteArrayInputStream(bytes));
                     SwingUtilities.invokeLater(() -> {
                         c.thumb = img;
+                        finishPendingAutoCrop(c);   // размеры видео теперь есть
                         if (videoStrip != null) videoStrip.repaint();
                     });
                 }
@@ -11153,7 +12073,6 @@ public class ZimCut extends JFrame {
     private static final int SCRUB_H = 360;
     private static final double SCRUB_STEP = 0.1;
     private static final double SCRUB_SPAN = 2.5;
-
     private Image scrubFrame(double t) {
         if (scrubFrom < 0 || scrubFrames.isEmpty()) return null;
         double local = t - scrubFrom;
@@ -11165,9 +12084,11 @@ public class ZimCut extends JFrame {
 
     private void fillScrubCache(final double t) {
         if (scrubBusy) return;
+        if (cropUiRaw()) return;   // в ручной обрезке показываем сырой кадр, скраб-кэш не нужен
         final double from = Math.max(0, t - 0.5);
         final int gen = scrubGen;
         scrubBusy = true;
+        final int sw = scrubW(), sh = scrubH();
         Thread th = new Thread(() -> {
             List<Image> frames = new ArrayList<>();
             try {
@@ -11188,9 +12109,7 @@ public class ZimCut extends JFrame {
                     cmd.add("-i");
                     cmd.add(pxy != null ? pxy.getAbsolutePath() : c.file.getAbsolutePath());
                     cmd.add("-vf");
-                    cmd.add("fps=10,scale=" + SCRUB_W + ":" + SCRUB_H
-                            + ":force_original_aspect_ratio=decrease,pad=" + SCRUB_W + ":" + SCRUB_H
-                            + ":(ow-iw)/2:(oh-ih)/2");
+                    cmd.add("fps=10," + frameVf(sw, sh, c, pxy != null));
                     cmd.add("-f");
                     cmd.add("rawvideo");
                     cmd.add("-pix_fmt");
@@ -11201,7 +12120,7 @@ public class ZimCut extends JFrame {
                     pb.redirectError(ProcessBuilder.Redirect.DISCARD);
                     Process p = pb.start();
                     InputStream in = p.getInputStream();
-                    byte[] buf = new byte[SCRUB_W * SCRUB_H * 3];
+                    byte[] buf = new byte[sw * sh * 3];
                     while (true) {
                         int off = 0;
                         while (off < buf.length) {
@@ -11210,7 +12129,7 @@ public class ZimCut extends JFrame {
                             off += r;
                         }
                         if (off < buf.length) break;
-                        BufferedImage img = new BufferedImage(SCRUB_W, SCRUB_H,
+                        BufferedImage img = new BufferedImage(sw, sh,
                                 BufferedImage.TYPE_3BYTE_BGR);
                         byte[] data = ((java.awt.image.DataBufferByte)
                                 img.getRaster().getDataBuffer()).getData();
@@ -11233,6 +12152,7 @@ public class ZimCut extends JFrame {
                         Image f = scrubFrame(activePlayhead());
                         if (f != null) {
                             previewFrame = f;
+                            previewFrameCanvas = true;   // скраб-кадр — готовый кадр проекта
                             if (previewArea != null) previewArea.repaint();
                         }
                     }
@@ -11246,9 +12166,10 @@ public class ZimCut extends JFrame {
     private void requestFrame(double t) {
         if (ffmpegDir == null) return;
 
-        Image cached = scrubFrame(t);
+        Image cached = cropUiRaw() ? null : scrubFrame(t);
         if (cached != null) {
             previewFrame = cached;
+            previewFrameCanvas = true;   // скраб-кадр — готовый кадр проекта
             frameFresh = true;
             if (previewArea != null) previewArea.repaint();
             if (t < scrubFrom + 0.5 || t > scrubFrom + SCRUB_SPAN - 0.5) fillScrubCache(t);
@@ -11272,7 +12193,14 @@ public class ZimCut extends JFrame {
         sharpTimer.start();
     }
 
+    private volatile boolean grabFrameCanvas = false;   // последний кадр grabFrame — готовый кадр проекта (прокси)
+
     private void grabStill(double t) {
+        // авто-обрезка ещё не знает размеров видео — держим текущий кадр (микро-фриз),
+        // иначе на секунду видна неправильная обрезка
+        Clip pending = clipAt(videoClips, t);
+        if (pending != null && pending.autoCropPending
+                && System.currentTimeMillis() - pending.autoCropAt < 2500) return;
         frameTarget = t;
         if (frameBusy) {
             // тянут плейхед: недочитанный кадр не ждём — убиваем ffmpeg,
@@ -11288,16 +12216,25 @@ public class ZimCut extends JFrame {
         }
         frameBusy = true;
 
+        // режим ручной обрезки — сырой кадр источника, иначе — кадр проекта
+        final boolean rawUi = cropUiRaw();
         Thread th = new Thread(() -> {
             try {
                 while (true) {
                     double target = frameTarget;
-                    Image img = grabFrame(target);
+                    Image img = grabFrame(target, rawUi);
                     if (Math.abs(frameTarget - target) < 0.0001) {
                         final Image frame = img;
+                        final boolean canvas = grabFrameCanvas;
                         SwingUtilities.invokeLater(() -> {
-                            if (frame != null) previewFrame = frame;   // пустотой старый кадр не стираем
-                            if (frame != null && !looksBlack(frame)) lastGoodFrame = frame;
+                            if (frame != null) {   // пустотой старый кадр не стираем
+                                previewFrame = frame;
+                                previewFrameCanvas = canvas;
+                            }
+                            if (frame != null && !looksBlack(frame)) {
+                                lastGoodFrame = frame;
+                                lastGoodFrameCanvas = canvas;
+                            }
                             frameFresh = true;
                             if (previewArea != null) {
                                 previewArea.revalidate();
@@ -11315,7 +12252,8 @@ public class ZimCut extends JFrame {
         th.start();
     }
 
-    private Image grabFrame(double t) {
+    private Image grabFrame(double t, boolean raw) {
+        grabFrameCanvas = false;
         Clip c = clipAt(videoClips, t);
         if (c == null) return null;
 
@@ -11335,19 +12273,23 @@ public class ZimCut extends JFrame {
         double local = t - clipStart(videoClips, c);
         double src = c.start + local;
         File file = c.file;
-        File proxy = proxyFor(c);
+        // в ручной обрезке прокси не берём: нужен сырой кадр источника
+        File proxy = raw ? null : proxyFor(c);
         if (proxy != null) {
             file = proxy;          // кадр на паузе тоже берём из прокси — быстрее скраб
             src = Math.max(0, local);
         }
+        grabFrameCanvas = proxy != null;
+        String vf = proxy != null
+                ? "scale=" + previewW() + ":" + previewH() + ",setsar=1"
+                : "scale=" + previewW() + ":" + previewH()
+                + ":force_original_aspect_ratio=decrease:force_divisible_by=2";
 
         // один повтор: на первом заходе ffmpeg иногда отдаёт пустой кадр
         for (int attempt = 0; attempt < 2; attempt++) {
             if (Math.abs(frameTarget - t) > 0.0001) return null;   // кадр уже не нужен
             try {
-                byte[] bytes = grabFrameCapped(dir, file, src,
-                        "scale=1280:720:force_original_aspect_ratio=decrease,"
-                                + "pad=1280:720:(ow-iw)/2:(oh-ih)/2", 2);
+                byte[] bytes = grabFrameCapped(dir, file, src, vf, 2);
                 if (bytes.length > 0) {
                     Image img = ImageIO.read(new ByteArrayInputStream(bytes));
                     if (img != null) return img;
@@ -11359,8 +12301,8 @@ public class ZimCut extends JFrame {
     }
 
     class PreviewStream {
-        private static final int W = 1280;
-        private static final int H = 720;
+        private int W = 1280;   // размер кадра потока — под формат проекта (ставится в start)
+        private int H = 720;
 
         private Process proc;
         private Thread reader;
@@ -11395,6 +12337,22 @@ public class ZimCut extends JFrame {
             lastSeen = null;
             lastFrameMs = System.currentTimeMillis();
             File proxy = proxyFor(c);   // есть прокси — играем его, а не исходник
+            final int fw = previewW(), fh = previewH();
+            W = fw;
+            H = fh;
+            String vf;
+            if (proxy != null) {
+                vf = "scale=" + fw + ":" + fh + ",setsar=1,fps=30";
+            } else {
+                StringBuilder b = new StringBuilder();
+                if (croppedClip(c)) b.append(cropFilter(c)).append(',');
+                b.append("scale=").append(fw).append(":").append(fh)
+                        .append(":force_original_aspect_ratio=decrease:force_divisible_by=2,")
+                        .append("pad=").append(fw).append(":").append(fh)
+                        .append(":(ow-iw)/2:(oh-ih)/2:color=").append(PREVIEW_PAD)
+                        .append(",setsar=1,fps=30");
+                vf = b.toString();
+            }
 
             try {
                 List<String> cmd = new ArrayList<>();
@@ -11407,8 +12365,7 @@ public class ZimCut extends JFrame {
                 cmd.add("-t");
                 cmd.add(fmtNum(Math.max(MIN_CLIP, c.len() - local)));
                 cmd.add("-vf");
-                cmd.add("scale=" + W + ":" + H + ":force_original_aspect_ratio=decrease,"
-                        + "pad=" + W + ":" + H + ":(ow-iw)/2:(oh-ih)/2,fps=30");
+                cmd.add(vf);
                 cmd.add("-threads");
                 cmd.add(String.valueOf(Math.max(2, WORK_CORES)));
                 cmd.add("-f");
@@ -11423,12 +12380,12 @@ public class ZimCut extends JFrame {
 
                 final InputStream in = proc.getInputStream();
                 reader = new Thread(() -> {
-                    byte[] buf = new byte[W * H * 3];
+                    byte[] buf = new byte[fw * fh * 3];
                     // три буфера по кругу — ни одной аллокации на кадр
                     BufferedImage[] pool = new BufferedImage[]{
-                            new BufferedImage(W, H, BufferedImage.TYPE_3BYTE_BGR),
-                            new BufferedImage(W, H, BufferedImage.TYPE_3BYTE_BGR),
-                            new BufferedImage(W, H, BufferedImage.TYPE_3BYTE_BGR)};
+                            new BufferedImage(fw, fh, BufferedImage.TYPE_3BYTE_BGR),
+                            new BufferedImage(fw, fh, BufferedImage.TYPE_3BYTE_BGR),
+                            new BufferedImage(fw, fh, BufferedImage.TYPE_3BYTE_BGR)};
                     int pi = 0;
                     try {
                         while (running) {
@@ -12378,6 +13335,7 @@ public class ZimCut extends JFrame {
     }
 
     private void togglePlay() {
+        if (!projectOpen) return;
         if (cropMode) return;   // во время обрезки плей не работает
         if (playing) {
             stopPlayback();
@@ -12407,6 +13365,7 @@ public class ZimCut extends JFrame {
             stream.start(vc, playheadVideo - clipStart(videoClips, vc));
         } else if (vc != null) {
             previewFrame = vc.thumb;
+            previewFrameCanvas = false;   // фото — сырая картинка
         }
 
         if (playBtn != null) {
@@ -12520,8 +13479,10 @@ public class ZimCut extends JFrame {
             stream.stop();
             if (vc.thumb != null) {
                 previewFrame = vc.thumb;
+                previewFrameCanvas = false;   // фото — сырая картинка
                 frameFresh = true;
                 lastGoodFrame = vc.thumb;
+                lastGoodFrameCanvas = false;
             }
         } else {
             if (!stream.isFor(vc)) {
@@ -12530,8 +13491,12 @@ public class ZimCut extends JFrame {
             BufferedImage f = stream.take();
             if (f != null) {
                 previewFrame = f;
+                previewFrameCanvas = true;   // кадр потока — уже под формат проекта
                 frameFresh = true;
-                if (!looksBlack(f)) lastGoodFrame = f;
+                if (!looksBlack(f)) {
+                    lastGoodFrame = f;
+                    lastGoodFrameCanvas = true;
+                }
             } else if (playing && stream.silentMs() > 1500) {
                 // источник не успевает (сложная сцена) — честная пауза с замороженным кадром:
                 // лучше фриз, чем чёрный экран и рассинхрон со звуком
@@ -12659,6 +13624,8 @@ public class ZimCut extends JFrame {
         if (videoClips.isEmpty()) {
             previewFrame = null;
             lastGoodFrame = null;
+            previewFrameCanvas = false;
+            lastGoodFrameCanvas = false;
         }
 
         updateTimelineLabel();
@@ -12691,6 +13658,13 @@ public class ZimCut extends JFrame {
         // второй этап загрузки: пока превью и звук не готовы — дописываем «(Загрузка…)»
         if (!txt.isEmpty() && (projectLoading || audioNotReady())) {
             txt = txt + T(" (Loading…)", " (Загрузка…)");
+        }
+        // формат проекта — сразу видно, в каком кадре работаем
+        if (!txt.isEmpty()) {
+            String fmt = verticalProject
+                    ? (verticalCrop ? T("9:16 crop", "9:16 обрезка") : T("9:16 fill", "9:16 заливка"))
+                    : "16:9";
+            txt = txt + "  ·  " + fmt;
         }
         if (!txt.equals(projectLabel.getText())) projectLabel.setText(txt);
         updateMissingLabel();
@@ -13599,10 +14573,10 @@ public class ZimCut extends JFrame {
             int w = getWidth();
             int h = getHeight();
             int pw = w - 4;
-            int ph = (int) Math.round(pw * 9.0 / 16.0);
+            int ph = (int) Math.round(pw / canvasAspect());
             if (ph > h - 4) {
                 ph = h - 4;
-                pw = (int) Math.round(ph * 16.0 / 9.0);
+                pw = (int) Math.round(ph * canvasAspect());
             }
             return new Rectangle((w - pw) / 2, (h - ph) / 2, Math.max(1, pw), Math.max(1, ph));
         }
@@ -13626,7 +14600,7 @@ public class ZimCut extends JFrame {
         }
 
         private void drawVideoFrame(Graphics2D g2, Image img, int x, int y, int pw, int ph,
-                                    Clip cur, CropTarget ctp) {
+                                    Clip cur, CropTarget ctp, boolean canvasFrame) {
             int iw = img.getWidth(null);
             int ih = img.getHeight(null);
             if (iw <= 0 || ih <= 0) return;
@@ -13639,6 +14613,11 @@ public class ZimCut extends JFrame {
                 Rectangle fd = frameDrawRect();
                 g2.drawImage(img, fd.x, fd.y, fd.width, fd.height, null);
                 drawCropOverlay(g2, ctp, fd);
+                return;
+            }
+            // готовый кадр проекта (прокси, скраб, поток) — уже с кропом и полями
+            if (canvasFrame) {
+                g2.drawImage(img, x, y, pw, ph, null);
                 return;
             }
 
@@ -13658,7 +14637,13 @@ public class ZimCut extends JFrame {
                 int sh = Math.max(1, (int) Math.round(ch0 * ih));
                 if (sx + sw > iw) sw = iw - sx;
                 if (sy + sh > ih) sh = ih - sy;
-                g2.drawImage(img, x, y, x + pw, y + ph, sx, sy, sx + sw, sy + sh, null);
+                // обрезанный кусок вписываем в кадр по центру — без растяжения
+                double sc = Math.min(pw / (double) sw, ph / (double) sh);
+                int dw = Math.max(1, (int) Math.round(sw * sc));
+                int dh = Math.max(1, (int) Math.round(sh * sc));
+                int dx = x + (pw - dw) / 2;
+                int dy = y + (ph - dh) / 2;
+                g2.drawImage(img, dx, dy, dx + dw, dy + dh, sx, sy, sx + sw, sy + sh, null);
             } else {
                 double sc = Math.min(pw / (double) iw, ph / (double) ih);
                 int dw = Math.max(1, (int) Math.round(iw * sc));
@@ -14289,10 +15274,10 @@ public class ZimCut extends JFrame {
             int h = getHeight();
 
             int pw = w - 4;
-            int ph = (int) Math.round(pw * 9.0 / 16.0);
+            int ph = (int) Math.round(pw / canvasAspect());
             if (ph > h - 4) {
                 ph = h - 4;
-                pw = (int) Math.round(ph * 16.0 / 9.0);
+                pw = (int) Math.round(ph * canvasAspect());
             }
 
             int x = (w - pw) / 2;
@@ -14303,19 +15288,25 @@ public class ZimCut extends JFrame {
             g2.fillRect(x, y, pw, ph);
 
             Image frame = frameFresh ? previewFrame : null;   // пока кадр не пришёл — заглушка, а не чёрный экран
+            boolean frameCanvas = previewFrameCanvas;
             // сложная сцена: кадр чёрный или не пришёл — держим последний живой кадр (фриз)
-            if (frame == null || looksBlack(frame)) frame = lastGoodFrame;
+            if (frame == null || looksBlack(frame)) {
+                frame = lastGoodFrame;
+                frameCanvas = lastGoodFrameCanvas;
+            }
             CropTarget ctp = cropTarget();
             Clip curClip = clipAt(videoClips, playheadVideo);
             // для фото — сама картинка (кроп в экспорте режет именно её)
             Image photoImg = (curClip != null && curClip.photo) ? photoSource(curClip) : null;
             Image shown = photoImg != null ? photoImg : frame;
+            boolean shownCanvas = photoImg == null && frameCanvas;   // готовый кадр проекта, а не сырой
             // обрезка медиа-наложения — показываем исходник целиком
             if (ctp != null && ctp.text != null) {
                 TextClip otc = ctp.text;
                 if (otc.isVideo()) requestOverlayVideoFrame(otc,
                         (playheadVideo - otc.start) * Math.max(0.01, otc.speedApplied));
                 shown = otc.isVideo() ? otc.vidFrame : overlayImageOf(otc);
+                shownCanvas = false;
             }
             // пока проект грузится — рисуем заглушку, а не случайный кадр
             if (projectLoading) shown = null;
@@ -14324,7 +15315,7 @@ public class ZimCut extends JFrame {
             // первый кадр после открытия оказался чёрным — тоже заглушка
             else if (initialFramePending && looksBlack(shown)) shown = null;
             if (shown != null) {
-                drawVideoFrame(g2, shown, x, y, pw, ph, curClip, ctp);
+                drawVideoFrame(g2, shown, x, y, pw, ph, curClip, ctp, shownCanvas);
             } else if (!(curClip == null && ctp == null && hasVisibleOverlay(playheadVideo))) {
                 // надпись есть всегда, кроме случая «наложение поверх пустой видеодорожки»
                 g2.setFont(new Font("Segoe UI", Font.PLAIN, 12));
@@ -14340,8 +15331,7 @@ public class ZimCut extends JFrame {
                 } else {
                     hint = T("No video at this position", "На этой позиции нет видео");
                 }
-                FontMetrics fm = g2.getFontMetrics();
-                g2.drawString(hint, x + (pw - fm.stringWidth(hint)) / 2, y + ph / 2);
+                drawHintCentered(g2, hint, x, y, pw, ph);
             }
 
             // чёрный слой перехода/фейда — только поверх реального кадра,

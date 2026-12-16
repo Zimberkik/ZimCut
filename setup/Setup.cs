@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -35,7 +35,7 @@ namespace ZimCutSetup
     static class P
     {
         public const string Name = "ZimCut";
-        public const string Version = "1.0.4";
+        public const string Version = "1.1";
         public const string Author = "Zimberkik";
         public const string Payload = "payload.zip";
         public const string RegKey = "Software\\ZimSoft\\ZimCut";
