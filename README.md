@@ -198,7 +198,7 @@ A tiny editor for simple cutting: a video track, an audio track, an overlay trac
 
 - Format, codec, FPS, resolution, quality and bitrate go into the file; «Original» keeps the source values.
 - Two stages: «Part 1: 3/26» renders block by block, «Part 2: 45%» is the final pass with overlays and sound. Unchanged blocks come from the cache.
-- A block that renders longer than a minute shows its own percentage («Part 1: 3/26 — 47%»); the next block starts counting from scratch.
+- A block that renders longer than 20 seconds shows its own percentage («Part 1: 3/26 — 47%»); the next block starts counting from scratch.
 - Audio longer than video — black padding, the sound is never cut. You can keep working while it renders.
 - After a successful render «Render» goes off — reopen the window for another one. Files are `video 1`, `video 2`…; «Open folder» selects the last one.
 - Cover: `Ctrl+Shift+C` takes the frame, or pick a photo in the export window.
@@ -408,7 +408,7 @@ ZimCut — маленький, но серьёзный видеоредакто�
 
 - Формат, кодек, FPS, разрешение, качество и битрейт идут в файл; «Оригинал» берёт значения исходника.
 - Два этапа: «Часть 1: 3/26» — блоки по очереди, «Часть 2: 45%» — финальный проход с наложениями и звуком. Неизменённые блоки берутся из кэша.
-- Блок, который рендерится дольше минуты, показывает свой процент («Часть 1: 3/26 — 47%»); на следующем блоке счёт начинается заново.
+- Блок, который рендерится дольше 20 секунд, показывает свой процент («Часть 1: 3/26 — 47%»); на следующем блоке счёт начинается заново.
 - Аудио длиннее видео — чёрные кадры, звук не режется. Пока идёт рендер, можно работать.
 - После успешного рендера «Render» гаснет — открой окно заново. Файлы — `video 1`, `video 2`…; «Открыть папку» выделяет последний.
 - Обложка: `Ctrl+Shift+C` берёт кадр либо выбери фото в окне экспорта.
