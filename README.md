@@ -11,6 +11,10 @@ ZimCut © 2026 ZimSoft · MIT License · @Zimberkik · zimcutdev@gmail.com
 
 ---
 
+## 📸 Screenshot
+
+![ZimCut](screenshots/zimcut.png)
+
 ## 🇬🇧 English
 
 ### What it is
