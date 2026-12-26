@@ -1,11 +1,11 @@
-# ZimCut 1.1
+# ZimCut 1.2
 
 **A tiny video editor for simple cutting: video, audio, overlay and timeline.**
 **Видеоредактор для простого монтажа: видео, аудио, наложение и таймлайн.**
 
 [![Download](https://img.shields.io/github/v/release/Zimberkik/ZimCut?label=download&color=2ea44f)](https://github.com/Zimberkik/ZimCut/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE.txt)
 
-![ZimCut 1.1](screenshots/zimcut.png)
+![ZimCut 1.2 — start screen](screenshots/zimcut.png)
 
 ZimCut © 2026 ZimSoft · MIT License · @Zimberkik · zimcutdev@gmail.com
 
@@ -22,9 +22,9 @@ EPIC, TEXT), microphone recording, cover, 50-step undo, autosave, two-stage cach
 
 ### Installation
 
-**Option 1 — installer (ZimCut-Setup-1.1.exe)**
+**Option 1 — installer (ZimCut-Setup-1.2.exe)**
 
-1. Run `ZimCut-Setup-1.1.exe`.
+1. Run `ZimCut-Setup-1.2.exe`.
 2. Pick the install folder (default `%LOCALAPPDATA%\Programs\ZimCut`, changeable).
 3. Choose file associations:
    - **None** — nothing is written to the registry;
@@ -83,6 +83,7 @@ A tiny editor for simple cutting: a video track, an audio track, an overlay trac
 - The same project cannot be opened twice even with the Open project button.
 - Do not rename `.zim` files by hand: the undo history and safety backups are tied to the file name, and an open project keeps saving to the old path. Rename only with the project closed.
 - If a project file is gone from disk, a grey «Missing files!» line appears and the Render button turns red.
+- The green «i» in the top left corner of the start screen opens the guide; in the editor the same button sits in the Preview header, next to the proxy arrow.
 
 #### Blocks
 
@@ -117,6 +118,7 @@ A tiny editor for simple cutting: a video track, an audio track, an overlay trac
 - A selected text is edited on the preview: green dot — size, red dot — rotation (snaps to 0°), the middle — move.
 - Text stays inside the frame, cannot overlap another text and snaps to block edges, to the audio end and to other texts.
 - Opacity works for text too, and text blocks never move between tracks.
+- Emoji in the text are drawn in colour (Twemoji): type or paste them and they show up in the input field, in the preview and in the export.
 
 #### Overlay media
 
@@ -231,9 +233,9 @@ ZimCut — маленький, но серьёзный видеоредакто�
 
 ### Установка
 
-**Вариант 1 — установщик (ZimCut-Setup-1.1.exe)**
+**Вариант 1 — установщик (ZimCut-Setup-1.2.exe)**
 
-1. Запусти `ZimCut-Setup-1.1.exe`.
+1. Запусти `ZimCut-Setup-1.2.exe`.
 2. Укажи папку установки (по умолчанию `%LOCALAPPDATA%\Programs\ZimCut`, можно поменять).
 3. Выбери ассоциации файлов:
    - **Без** — ничего не пишем в реестр;
@@ -293,6 +295,7 @@ ZimCut — маленький, но серьёзный видеоредакто�
 - Один и тот же проект нельзя открыть дважды даже кнопкой «Открыть проект».
 - Не переименовывай `.zim` вручную: история отмены и бэкапы привязаны к имени файла, открытый проект продолжает писать по старому пути (появляется дубль). Переименовывай только с закрытым проектом.
 - Если файл проекта пропал с диска, под именем проекта появляется «Отсутствуют файлы!», а кнопка «Рендер» краснеет.
+- Зелёная «i» в левом верхнем углу заставки открывает гайд; в редакторе та же кнопка — в шапке превью, рядом со стрелкой прокси.
 
 #### Блоки
 
@@ -327,6 +330,7 @@ ZimCut — маленький, но серьёзный видеоредакто�
 - Выделенный текст правится на превью: зелёная точка — размер, красная — поворот (прилипает к 0°), за середину — перенос.
 - Текст остаётся в кадре, не налезает на другой текст и прилипает к краям блоков, к концу аудио и к другим текстам.
 - Прозрачность работает и для текста, а между дорожками текстовые блоки не переносятся.
+- Эмодзи в тексте рисуются цветными (Twemoji): набери или вставь — они видны в окне ввода, в превью и в экспорте.
 
 #### Медиа на наложении
 

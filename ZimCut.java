@@ -66,7 +66,6 @@ public class ZimCut extends JFrame {
     private static final Color MUTED = new Color(0xB3, 0xB9, 0xC3);
     private static final Color PROXY_IDLE = new Color(0x6E, 0x73, 0x7C);
     private static final Color TITLE = new Color(0xC9, 0xA3, 0xE8);
-    private static Font emojiBase = null;   // шрифт для эмодзи (Segoe UI Emoji)
 
     private static final Color GREEN = new Color(0x9B, 0xD7, 0x9A);
     private static final Color GREEN_DARK = new Color(0x6F, 0xA8, 0x6E);
@@ -139,6 +138,7 @@ public class ZimCut extends JFrame {
     private JPanel topBoxRef;
     private JPanel previewColRef;
     private JPanel welcomeCardRef;    // карточка заставки в верхней полосе
+    private JPanel infoCornerRef;     // кнопка «i» в левом верхнем углу заставки
     private JPanel tracksRowRef;      // ряд дорожек (на старте скрыт)
     private JPanel timelineRowRef;    // ряд таймлайна (на старте скрыт)
     private JPanel effectsColRef;
@@ -617,6 +617,10 @@ public class ZimCut extends JFrame {
             }
         });
         ensureDirs();
+        // эмодзи-картинки распаковываем заранее в фоне — чтоб окно текста не подвисало
+        Thread emojiWarm = new Thread(ZimCut::emojiInit, "emoji-warmup");
+        emojiWarm.setDaemon(true);
+        emojiWarm.start();
         migrateOldLayout();
         migrateToVideos();
         tidyOldBackups();
@@ -1279,6 +1283,7 @@ public class ZimCut extends JFrame {
         box.add(Box.createVerticalStrut(10));
         box.add(small);
         card.add(box);
+
         return card;
     }
 
@@ -1335,6 +1340,7 @@ public class ZimCut extends JFrame {
         if (timelineRowRef != null) timelineRowRef.setVisible(!start);
         // на старте: карточка слева, колонка «ФАЙЛ» у правого края, «ЭФФЕКТЫ» нет
         if (welcomeCardRef != null) welcomeCardRef.setVisible(start);
+        if (infoCornerRef != null) infoCornerRef.setVisible(start);
         if (effectsColRef != null) effectsColRef.setVisible(!start);
         if (topBoxRef != null) {
             topBoxRef.setPreferredSize(new Dimension(0, start ? startStripHeight() : 300));
@@ -1976,6 +1982,39 @@ public class ZimCut extends JFrame {
         glueRight = Box.createHorizontalGlue();
         glueLeft.setVisible(false);
         glueRight.setVisible(false);
+
+        // «i» в левом верхнем углу — о программе (на уровне кнопки «ФАЙЛ»)
+        JPanel infoCorner = new JPanel();
+        infoCorner.setLayout(new BoxLayout(infoCorner, BoxLayout.Y_AXIS));
+        infoCorner.setOpaque(false);
+        JPanel infoRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 18));
+        infoRow.setOpaque(false);
+        // фиксируем высоту строки: иначе BoxLayout растягивает её и FlowLayout
+        // центрирует кнопку по вертикали — она уезжает в середину окна
+        infoRow.setPreferredSize(new Dimension(46, 60));
+        infoRow.setMinimumSize(new Dimension(46, 60));
+        infoRow.setMaximumSize(new Dimension(46, 60));
+        // зелёная заливка как у «ФАЙЛ» — только на стартовом экране (в редакторе кнопки нет)
+        JButton infoTop = flat("i", GREEN, Color.BLACK, 22, 22, WHITE);
+        infoTop.setFont(fontFor("i", 13, Font.BOLD));
+        infoTop.setToolTipText(T("About ZimCut", "О программе"));
+        infoTop.addActionListener(new java.awt.event.ActionListener() {
+            @Override
+            public void actionPerformed(java.awt.event.ActionEvent e) {
+                showInfo();
+            }
+        });
+        infoRow.add(infoTop);
+        infoCorner.add(infoRow);
+        infoCorner.add(Box.createVerticalGlue());
+        // панель тянется на всю высоту полосы: BoxLayout ставит её в 0 по X_AXIS
+        // только при alignmentY = CENTER, а строка внутри и так прижата к верху
+        infoCorner.setAlignmentY(Component.CENTER_ALIGNMENT);
+        infoCorner.setPreferredSize(new Dimension(46, 60));
+        infoCorner.setMinimumSize(new Dimension(46, 0));
+        infoCorner.setMaximumSize(new Dimension(46, Integer.MAX_VALUE));
+        infoCornerRef = infoCorner;
+        box.add(infoCorner);
 
         box.add(glueLeft);
         box.add(buildWelcomeCard());
@@ -4763,15 +4802,513 @@ public class ZimCut extends JFrame {
         repaintTimeline();
     }
 
-    // базовый шрифт эмодзи (стандартные из Windows)
-    private static Font emojiBaseFont() {
-        if (emojiBase == null) {
-            Font f = new Font("Segoe UI Emoji", Font.PLAIN, 12);
-            if (!f.canDisplay(0x1F600)) f = new Font("Segoe UI Symbol", Font.PLAIN, 12);
-            if (!f.canDisplay(0x2605) && !f.canDisplay(0x1F600)) f = null;
-            emojiBase = f;
+    // ==================== ЦВЕТНЫЕ ЭМОДЗИ ====================
+    // Java 2D не умеет цветные шрифты (COLR/CBDT), поэтому эмодзи рисуем картинками Twemoji.
+    // Набор (4009 png, ~4 МБ) лежит в jar как emoji.zip и при первом запуске
+    // распаковывается в %APPDATA%\ZimCut\Emoji — дальше читаем прямо оттуда.
+    private static final String EMOJI_SET = "twemoji-14.0.2";
+    private static final java.util.HashMap<String, String> emojiIndex = new java.util.HashMap<>();
+    private static final java.util.HashMap<String, BufferedImage> emojiImg = new java.util.HashMap<>();
+    private static final java.util.HashMap<String, BufferedImage> emojiShade = new java.util.HashMap<>();
+    private static final java.util.HashSet<String> emojiMiss = new java.util.HashSet<>();
+    private static File emojiDir = null;
+    private static boolean emojiInitDone = false;
+
+    // какие кодпоинты вообще бывают эмодзи (быстрая проверка, чтобы не искать зря)
+    private static final int[] EMOJI_RANGES = {
+            0x23, 0x23, 0x2A, 0x2A, 0x30, 0x39,
+            0xA9, 0xA9, 0xAE, 0xAE,
+            0x203C, 0x203C, 0x2049, 0x2049, 0x20E3, 0x20E3, 0x2122, 0x2122, 0x2139, 0x2139,
+            0x2194, 0x21AA, 0x231A, 0x231B, 0x2328, 0x2328, 0x23CF, 0x23CF,
+            0x23E9, 0x23FA, 0x24C2, 0x24C2, 0x25AA, 0x25AB, 0x25B6, 0x25B6,
+            0x25C0, 0x25C0, 0x25FB, 0x25FE, 0x2600, 0x27BF, 0x2934, 0x2935,
+            0x2B05, 0x2B55, 0x3030, 0x3030, 0x303D, 0x303D, 0x3297, 0x3297,
+            0x3299, 0x3299, 0x1F000, 0x1FAFF
+    };
+
+    private static boolean isEmojiStart(int cp) {
+        if (cp < 0x23) return false;
+        for (int i = 0; i < EMOJI_RANGES.length; i += 2) {
+            if (cp >= EMOJI_RANGES[i] && cp <= EMOJI_RANGES[i + 1]) return true;
         }
-        return emojiBase;
+        return false;
+    }
+
+    private static synchronized void emojiInit() {
+        if (emojiInitDone) return;
+        emojiInitDone = true;
+        try {
+            File dir = new File(APP_DIR, "Emoji");
+            File mark = new File(dir, "set.txt");
+            String have = "";
+            try {
+                if (mark.isFile()) {
+                    have = new String(Files.readAllBytes(mark.toPath()), StandardCharsets.UTF_8).trim();
+                }
+            } catch (Exception ignored) {
+            }
+            if (!EMOJI_SET.equals(have)) {
+                emojiWipe(dir);
+                dir.mkdirs();
+                InputStream in = ZimCut.class.getResourceAsStream("/emoji.zip");
+                if (in != null) {
+                    byte[] buf = new byte[16384];
+                    try (java.util.zip.ZipInputStream z = new java.util.zip.ZipInputStream(
+                            new java.io.BufferedInputStream(in))) {
+                        java.util.zip.ZipEntry e;
+                        while ((e = z.getNextEntry()) != null) {
+                            if (e.isDirectory()) continue;
+                            String nm = e.getName();
+                            int sl = nm.lastIndexOf('/');
+                            if (sl >= 0) nm = nm.substring(sl + 1);
+                            if (!nm.endsWith(".png")) continue;
+                            try (OutputStream fo = new java.io.BufferedOutputStream(
+                                    new java.io.FileOutputStream(new File(dir, nm)))) {
+                                int n;
+                                while ((n = z.read(buf)) > 0) fo.write(buf, 0, n);
+                            }
+                        }
+                    }
+                }
+                Files.write(mark.toPath(), EMOJI_SET.getBytes(StandardCharsets.UTF_8));
+            }
+            File[] fs = dir.listFiles();
+            if (fs != null) {
+                for (File f : fs) {
+                    String nm = f.getName();
+                    if (!nm.endsWith(".png")) continue;
+                    String base = nm.substring(0, nm.length() - 4);
+                    emojiIndex.put(base, nm);
+                    String norm = emojiNorm(base);
+                    if (!norm.equals(base)) emojiIndex.put(norm, nm);
+                    String pad = emojiPad(base);
+                    if (!pad.equals(base)) emojiIndex.put(pad, nm);
+                }
+            }
+            emojiDir = dir;
+            // прогреваем ImageIO и кэш: самая первая картинка декодируется заметно дольше
+            emojiImage("1f600");
+        } catch (Throwable t) {
+            emojiDir = null;
+        }
+    }
+
+    private static void emojiWipe(File f) {
+        if (f == null || !f.exists()) return;
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) emojiWipe(k);
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
+    // Twemoji зовёт файлы коротко («23-20e3»), но бывают и варианты с нулями («0023»)
+    private static String emojiPad(String key) {
+        StringBuilder sb = new StringBuilder();
+        for (String part : key.split("-")) {
+            String h = part;
+            while (h.length() < 4) h = "0" + h;
+            if (sb.length() > 0) sb.append('-');
+            sb.append(h);
+        }
+        return sb.toString();
+    }
+
+    // «1f3f3-fe0f-200d-1f308» и «1f3f3-200d-1f308» — один и тот же эмодзи
+    private static String emojiNorm(String key) {
+        StringBuilder sb = new StringBuilder();
+        for (String part : key.split("-")) {
+            if (part.equals("fe0f")) continue;
+            if (sb.length() > 0) sb.append('-');
+            sb.append(part);
+        }
+        return sb.toString();
+    }
+
+    // самый длинный эмодзи с позиции i: «1f469-200d-1f4bb», флаг, ключ-кнопка и т.п.
+    private static String emojiKeyAt(String s, int i, int[] outLen) {
+        emojiInit();
+        if (emojiIndex.isEmpty()) return null;
+        StringBuilder key = new StringBuilder();
+        String best = null;
+        int bestLen = 0;
+        int p = i;
+        int parts = 0;
+        while (p < s.length() && parts < 12) {
+            int cp = s.codePointAt(p);
+            int n = Character.charCount(cp);
+            if (cp == 0xFE0E) break;                    // текстовый вид — это не эмодзи
+            if (cp == 0xFE0F) {
+                p += n;
+                continue;
+            }
+            if (cp == 0x200D) {                         // склейка (ZWJ)
+                if (key.length() == 0) break;
+                key.append("-200d");
+                p += n;
+                parts++;
+                continue;
+            }
+            if (!isEmojiStart(cp)) break;
+            if (key.length() > 0) key.append('-');
+            key.append(Integer.toHexString(cp));
+            p += n;
+            parts++;
+            if (emojiIndex.containsKey(key.toString())) {
+                best = key.toString();
+                bestLen = p - i;
+            }
+        }
+        if (best == null) return null;
+        if (outLen != null) outLen[0] = bestLen;
+        return best;
+    }
+
+    private static BufferedImage emojiImage(String key) {
+        if (key == null) return null;
+        if (emojiMiss.contains(key)) return null;
+        BufferedImage img = emojiImg.get(key);
+        if (img != null) return img;
+        emojiInit();
+        String fn = emojiIndex.get(key);
+        if (fn == null) fn = emojiIndex.get(emojiNorm(key));
+        if (fn == null || emojiDir == null) {
+            emojiMiss.add(key);
+            return null;
+        }
+        try {
+            img = ImageIO.read(new File(emojiDir, fn));
+        } catch (Exception e) {
+            img = null;
+        }
+        if (img == null) {
+            emojiMiss.add(key);
+            return null;
+        }
+        emojiImg.put(key, img);
+        return img;
+    }
+
+    // чёрный силуэт для тени (как у текста)
+    private static BufferedImage emojiShadow(String key) {
+        BufferedImage img = emojiImage(key);
+        if (img == null) return null;
+        BufferedImage sh = emojiShade.get(key);
+        if (sh != null) return sh;
+        try {
+            sh = new BufferedImage(img.getWidth(), img.getHeight(), BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = sh.createGraphics();
+            g.drawImage(img, 0, 0, null);
+            g.setComposite(AlphaComposite.SrcIn);
+            g.setColor(Color.BLACK);
+            g.fillRect(0, 0, sh.getWidth(), sh.getHeight());
+            g.dispose();
+        } catch (Throwable t) {
+            return null;
+        }
+        emojiShade.put(key, sh);
+        return sh;
+    }
+
+    // кусок строки: либо обычный текст, либо эмодзи-картинка
+    private static final class EmojiSeg {
+        final String text;
+        final String key;
+
+        EmojiSeg(String text, String key) {
+            this.text = text;
+            this.key = key;
+        }
+
+        boolean isEmoji() {
+            return key != null;
+        }
+    }
+
+    private static List<EmojiSeg> emojiSegments(String ln) {
+        List<EmojiSeg> out = new ArrayList<>();
+        if (ln == null || ln.isEmpty()) return out;
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        while (i < ln.length()) {
+            int cp = ln.codePointAt(i);
+            String key = null;
+            int len = 0;
+            if (isEmojiStart(cp)) {
+                int[] got = new int[1];
+                String k = emojiKeyAt(ln, i, got);
+                if (k != null && emojiImage(k) != null) {
+                    key = k;
+                    len = got[0];
+                }
+            }
+            if (key == null) {
+                sb.appendCodePoint(cp);
+                i += Character.charCount(cp);
+                continue;
+            }
+            if (sb.length() > 0) {
+                out.add(new EmojiSeg(sb.toString(), null));
+                sb.setLength(0);
+            }
+            out.add(new EmojiSeg(null, key));
+            i += len;
+        }
+        if (sb.length() > 0) out.add(new EmojiSeg(sb.toString(), null));
+        return out;
+    }
+
+    private static int emojiSize(int fs) {
+        return Math.max(4, Math.round(fs * 1.02f));
+    }
+
+    private static int emojiAdvance(int fs) {
+        return Math.max(4, Math.round(fs * 1.12f));
+    }
+
+    // ширина строки с учётом эмодзи (для центровки и подгонки размера)
+    private static int emojiLineWidth(String ln, FontMetrics fm, int fs) {
+        int w = 0;
+        for (EmojiSeg s : emojiSegments(ln)) {
+            w += s.isEmoji() ? emojiAdvance(fs) : fm.stringWidth(s.text);
+        }
+        return w;
+    }
+
+    private static void emojiDraw(Graphics2D g, BufferedImage img, int x, int y, int size, double alpha) {
+        if (img == null || alpha <= 0.01) return;
+        Composite oc = g.getComposite();
+        Object oi = g.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER,
+                (float) Math.max(0.01, Math.min(1, alpha))));
+        g.drawImage(img, x, y, size, size, null);
+        g.setComposite(oc);
+        if (oi != null) g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, oi);
+    }
+
+    // строка текста: обычные буквы + цветные эмодзи, тень как раньше
+    private static void drawEmojiLine(Graphics2D g, String ln, Font f, int fs, int x, int baseline, double alpha) {
+        List<EmojiSeg> segs = emojiSegments(ln);
+        if (segs.isEmpty()) return;
+        g.setFont(f);
+        FontMetrics fm = g.getFontMetrics();
+        int esz = emojiSize(fs);
+        int eadv = emojiAdvance(fs);
+        int ey = baseline - (fm.getAscent() - fm.getDescent()) / 2 - esz / 2;
+
+        int cx = x;                       // проход 1 — тень
+        for (EmojiSeg s : segs) {
+            if (s.isEmoji()) {
+                emojiDraw(g, emojiShadow(s.key), cx, ey, esz, alpha * 0.67);
+                cx += eadv;
+            } else {
+                g.setFont(f);
+                g.setColor(new Color(0, 0, 0, (int) Math.round(170 * alpha)));
+                g.drawString(s.text, cx + 1, baseline + 1);
+                cx += fm.stringWidth(s.text);
+            }
+        }
+        cx = x;                           // проход 2 — сам текст
+        for (EmojiSeg s : segs) {
+            if (s.isEmoji()) {
+                emojiDraw(g, emojiImage(s.key), cx, ey, esz, alpha);
+                cx += eadv;
+            } else {
+                g.setFont(f);
+                g.setColor(new Color(255, 255, 255, (int) Math.round(255 * alpha)));
+                g.drawString(s.text, cx, baseline);
+                cx += fm.stringWidth(s.text);
+            }
+        }
+    }
+
+    // поле ввода текста: обычный JTextArea, но поверх системных квадратиков-тофу
+    // рисуем цветные эмодзи — так ввод выглядит как в превью
+    static class EmojiTextArea extends JTextArea {
+        EmojiTextArea(int rows, int cols) {
+            super(rows, cols);
+            // FE0F (селектор вариации) в Java ломает метрики строки: всё после него
+            // съезжает в одну точку. На вид он ничего не меняет — просто не пускаем его в текст.
+            if (getDocument() instanceof javax.swing.text.AbstractDocument) {
+                ((javax.swing.text.AbstractDocument) getDocument())
+                        .setDocumentFilter(new javax.swing.text.DocumentFilter() {
+                            @Override
+                            public void insertString(FilterBypass fb, int offset, String str,
+                                                     javax.swing.text.AttributeSet attr)
+                                    throws javax.swing.text.BadLocationException {
+                                super.insertString(fb, offset, stripVs(str), attr);
+                            }
+
+                            @Override
+                            public void replace(FilterBypass fb, int offset, int length, String text,
+                                                javax.swing.text.AttributeSet attrs)
+                                    throws javax.swing.text.BadLocationException {
+                                super.replace(fb, offset, length, stripVs(text), attrs);
+                            }
+                        });
+            }
+            getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+                @Override
+                public void insertUpdate(javax.swing.event.DocumentEvent e) {
+                    preload(getText());
+                    refreshSoon();
+                }
+
+                @Override
+                public void removeUpdate(javax.swing.event.DocumentEvent e) {
+                    refreshSoon();
+                }
+
+                @Override
+                public void changedUpdate(javax.swing.event.DocumentEvent e) {
+                    refreshSoon();
+                }
+            });
+        }
+
+        /** После правки документа заставляем поле пересчитать разбивку и перерисоваться. */
+        private void refreshSoon() {
+            SwingUtilities.invokeLater(new Runnable() {
+                @Override
+                public void run() {
+                    relayoutNow();
+                    repaint();
+                }
+            });
+        }
+
+        private static String stripVs(String s) {
+            return s == null ? null : s.replace("\uFE0F", "");
+        }
+
+        // Поле иногда держит старую разбивку строк (после вставки эмодзи текст
+        // «уезжает» на вторую строку). Пересчитываем разбивку по текущей ширине.
+        private void relayoutNow() {
+            try {
+                javax.swing.plaf.TextUI ui = getUI();
+                if (ui instanceof javax.swing.plaf.basic.BasicTextUI) {
+                    javax.swing.text.View v =
+                            ((javax.swing.plaf.basic.BasicTextUI) ui).getRootView(this);
+                    java.awt.Insets in = getInsets();
+                    int w = Math.max(1, getWidth() - in.left - in.right);
+                    int h = Math.max(1, getHeight() - in.top - in.bottom);
+                    // размер не менялся — заставляем пересчитать разбивку заново
+                    v.setSize(0, 0);
+                    v.setSize(w, h);
+                    // после вставки эмодзи Java включает i18n-вид, который сам ужимается
+                    // до ширины текста — растягиваем его на всю ширину поля, иначе строка рвётся
+                    for (int i = 0; i < v.getViewCount(); i++) {
+                        v.getView(i).setSize(w, h);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        private void dumpView() {
+            try {
+                javax.swing.plaf.TextUI ui = getUI();
+                if (ui instanceof javax.swing.plaf.basic.BasicTextUI) {
+                    javax.swing.text.View v =
+                            ((javax.swing.plaf.basic.BasicTextUI) ui).getRootView(this);
+                    StringBuilder sb = new StringBuilder("  root=")
+                            .append(v.getClass().getSimpleName())
+                            .append(' ').append((int) v.getPreferredSpan(javax.swing.text.View.X_AXIS))
+                            .append('x').append((int) v.getPreferredSpan(javax.swing.text.View.Y_AXIS))
+                            .append(" kids=");
+                    for (int k = 0; k < v.getViewCount(); k++) {
+                        javax.swing.text.View c = v.getView(k);
+                        sb.append(c.getClass().getSimpleName()).append(' ')
+                                .append((int) c.getPreferredSpan(javax.swing.text.View.X_AXIS))
+                                .append('x')
+                                .append((int) c.getPreferredSpan(javax.swing.text.View.Y_AXIS))
+                                .append("; ");
+                    }
+                    dbg(sb.toString());
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        private static void dbg(String s) {
+            try {
+                java.io.File fl = new java.io.File(System.getProperty("java.io.tmpdir"),
+                        "zimcut_emojilog.txt");
+                if (fl.length() > 60000) return;
+                try (java.io.FileWriter w = new java.io.FileWriter(fl, true)) {
+                    w.write(s + "\n");
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // заранее раскодируем картинки эмодзи из текста — чтобы первый же кадр
+        // рисовался сразу готовым, без промежуточного квадратика
+        private void preload(String s) {
+            if (s == null || s.isEmpty()) return;
+            int i = 0;
+            while (i < s.length()) {
+                int cp = s.codePointAt(i);
+                if (!isEmojiStart(cp)) {
+                    i += Character.charCount(cp);
+                    continue;
+                }
+                int[] got = new int[1];
+                String k = emojiKeyAt(s, i, got);
+                if (k != null) emojiImage(k);
+                i += Math.max(1, got[0]);
+            }
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            relayoutNow();
+            super.paintComponent(g);
+            String s = getText();
+            if (s == null || s.isEmpty()) return;
+            dbg("paint w=" + getWidth() + " txt=[" + s.replace("\n", "\\n") + "]");
+            dumpView();
+            Graphics2D g2 = (Graphics2D) g.create();
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                        RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                int i = 0;
+                while (i < s.length()) {
+                    int cp = s.codePointAt(i);
+                    if (!isEmojiStart(cp)) {
+                        i += Character.charCount(cp);
+                        continue;
+                    }
+                    int[] got = new int[1];
+                    String key = emojiKeyAt(s, i, got);
+                    BufferedImage img = key == null ? null : emojiImage(key);
+                    if (img == null || got[0] <= 0) {
+                        i += Character.charCount(cp);
+                        continue;
+                    }
+                    try {
+                        java.awt.geom.Rectangle2D r1 = modelToView2D(i);
+                        java.awt.geom.Rectangle2D r2 = modelToView2D(i + got[0]);
+                        if (r1 != null) {
+                            int hCell = (int) Math.round(r1.getHeight());
+                            int wCell = r2 == null ? 0 : (int) Math.round(r2.getX() - r1.getX());
+                            dbg("  emoji i=" + i + " x=" + (int) r1.getX() + " y=" + (int) r1.getY()
+                                    + " wCell=" + wCell);
+                            int size = Math.max(4, Math.min(hCell,
+                                    Math.max(wCell, (int) Math.round(hCell * 0.8))));
+                            int dx = (int) Math.round(r1.getX());
+                            if (wCell >= size) dx += (wCell - size) / 2;
+                            int dy = (int) Math.round(r1.getY()) + (hCell - size) / 2;
+                            g2.drawImage(img, dx, dy, size, size, null);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    i += got[0];
+                }
+            } finally {
+                g2.dispose();
+            }
+        }
     }
 
     private void showTextDialog(final TextClip tc) {
@@ -4784,16 +5321,40 @@ public class ZimCut extends JFrame {
 
             JPanel p = dialogContent();
 
-            textArea = new JTextArea(3, 24);
-            textArea.setLineWrap(true);
-            textArea.setWrapStyleWord(true);
-            // Dialog — логический шрифт Java: в нём есть и кириллица, и эмодзи (через фолбэк)
+            textArea = new EmojiTextArea(3, 24);
+            // без переноса: строка в поле — ровно та строка, что уйдёт в видео
+            // (в кадре текст не переносится, а ужимается по ширине)
+            textArea.setLineWrap(false);
+            // Dialog — логический шрифт Java: в нём и кириллица, и латиница;
+            // эмодзи поверх квадратиков рисуем сами (EmojiTextArea)
             textArea.setFont(new Font("Dialog", Font.PLAIN, 13));
             // Tab в тексте не нужен — не даём ему вставлять отступы
             textArea.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0), "noTabIndent");
             textArea.getActionMap().put("noTabIndent", new AbstractAction() {
                 @Override
                 public void actionPerformed(ActionEvent e) {
+                }
+            });
+            // вставка из буфера: без лишних переводов строк по краям
+            // (из некоторых панелей эмодзи копируется вместе с \n)
+            textArea.getActionMap().put("paste", new AbstractAction() {
+                @Override
+                public void actionPerformed(ActionEvent e) {
+                    String s = null;
+                    try {
+                        java.awt.datatransfer.Transferable t =
+                                Toolkit.getDefaultToolkit().getSystemClipboard().getContents(null);
+                        if (t != null && t.isDataFlavorSupported(
+                                java.awt.datatransfer.DataFlavor.stringFlavor)) {
+                            s = (String) t.getTransferData(
+                                    java.awt.datatransfer.DataFlavor.stringFlavor);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    if (s == null) return;
+                    s = s.replace("\r", "");
+                    s = s.replaceAll("^\\n+", "").replaceAll("\\n+$", "");
+                    textArea.replaceSelection(s);
                 }
             });
             textArea.setBackground(new Color(0x2B, 0x2D, 0x32));
@@ -4804,6 +5365,10 @@ public class ZimCut extends JFrame {
             JScrollPane sp = new JScrollPane(textArea);
             sp.setPreferredSize(new Dimension(280, 84));
             sp.setBorder(BorderFactory.createLineBorder(LINE, 1));
+            // горизонтальный скроллбар не нужен: каретка сама подкручивает вид,
+            // а от его появления ширина поля не скачет
+            sp.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+            sp.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
 
             JButton ok = flat(T("Apply", "Применить"), GREEN, Color.BLACK, 120, 26);
             ok.setAlignmentX(Component.CENTER_ALIGNMENT);
@@ -6380,7 +6945,8 @@ public class ZimCut extends JFrame {
         fs = Math.max(6, fs);
         fs = Math.min(fs, maxFontFor(txt, w, h));
 
-        g.setFont(new Font("Dialog", Font.BOLD, fs));
+        Font f = new Font("Dialog", Font.BOLD, fs);
+        g.setFont(f);
         FontMetrics fm = g.getFontMetrics();
 
         String[] lines = txt.split("\n");
@@ -6390,16 +6956,13 @@ public class ZimCut extends JFrame {
         AffineTransform old = g.getTransform();
         g.rotate(Math.toRadians(tc.rot), cx, cy);
 
-        int lh = fm.getHeight();
+        int lh = Math.max(fm.getHeight(), emojiSize(fs) + 2);
         int totalH = lines.length * lh;
         int ty = cy - totalH / 2 + fm.getAscent();
         for (String ln : lines) {
-            int tw = fm.stringWidth(ln);
+            int tw = emojiLineWidth(ln, fm, fs);
             int tx = cx - tw / 2;
-            g.setColor(new Color(0, 0, 0, (int) Math.round(170 * alpha)));
-            g.drawString(ln, tx + 1, ty + 1);
-            g.setColor(new Color(255, 255, 255, (int) Math.round(255 * alpha)));
-            g.drawString(ln, tx, ty);
+            drawEmojiLine(g, ln, f, fs, tx, ty, alpha);
             ty += lh;
         }
         g.setTransform(old);
@@ -6689,10 +7252,11 @@ public class ZimCut extends JFrame {
     private static boolean textFits(String txt, int fs, int w, int h) {
         String[] lines = (txt == null ? "" : txt.trim()).split("\n");
         Graphics2D g = MEASURE_IMG.createGraphics();
-        g.setFont(new Font("Dialog", Font.BOLD, Math.max(6, fs)));
+        Font mf = new Font("Dialog", Font.BOLD, Math.max(6, fs));
+        g.setFont(mf);
         FontMetrics fm = g.getFontMetrics();
         int bw = 1;
-        for (String ln : lines) bw = Math.max(bw, fm.stringWidth(ln));
+        for (String ln : lines) bw = Math.max(bw, emojiLineWidth(ln, fm, Math.max(6, fs)));
         int bh = Math.max(fm.getHeight(), lines.length * fm.getHeight());
         g.dispose();
         return bw <= w - 36 && bh <= h - 36;
@@ -6755,7 +7319,8 @@ public class ZimCut extends JFrame {
             fs = Math.max(6, fs);
             fs = Math.min(fs, maxFontFor(txt, w, h));
 
-            g.setFont(new Font("Dialog", Font.BOLD, fs));
+            Font f = new Font("Dialog", Font.BOLD, fs);
+            g.setFont(f);
             FontMetrics fm = g.getFontMetrics();
 
             // прозрачность текста при рендере (как у картинок)
@@ -6768,16 +7333,13 @@ public class ZimCut extends JFrame {
 
             g.rotate(Math.toRadians(tc.rot), cx, cy);
 
-            int lh = fm.getHeight();
+            int lh = Math.max(fm.getHeight(), emojiSize(fs) + 2);
             int totalH = lines.length * lh;
             int ty = cy - totalH / 2 + fm.getAscent();
             for (String ln : lines) {
-                int tw = fm.stringWidth(ln);
+                int tw = emojiLineWidth(ln, fm, fs);
                 int tx = cx - tw / 2;
-                g.setColor(new Color(0, 0, 0, 170));
-                g.drawString(ln, tx + 1, ty + 1);
-                g.setColor(Color.WHITE);
-                g.drawString(ln, tx, ty);
+                drawEmojiLine(g, ln, f, fs, tx, ty, 1.0);
                 ty += lh;
             }
             g.dispose();
@@ -8946,6 +9508,8 @@ public class ZimCut extends JFrame {
                         "Ctrl+N спрашивает формат: горизонтальный 16:9 или вертикальный 9:16. Для вертикального — ещё и как вписать видео: обрезка или заливка."),
                 T("Without a project the window shows a hint instead of the tracks: Ctrl+N — create, Ctrl+O — open.",
                         "Без проекта вместо дорожек показывается подсказка: Ctrl+N — создать, Ctrl+O — открыть."),
+                T("The green «i» in the top left corner of the start screen opens this guide; in the editor the same button sits in the Preview header, next to the proxy arrow.",
+                        "Зелёная «i» в левом верхнем углу заставки открывает этот гайд; в редакторе та же кнопка — в шапке превью, рядом со стрелкой прокси."),
                 T("Fill: the video stays centred, the empty space gets a blurred copy of the frame, so the hue follows the video. In the preview the fill appears once the proxy is built (Ctrl+Shift+P).",
                         "Заливка: видео стоит по центру, пустое место заполняет размытая копия кадра, поэтому оттенок меняется вместе с видео. В превью заливка видна после сборки прокси (Ctrl+Shift+P)."),
                 T("Vertical + crop: every new block is cropped to 9:16 in the centre at the largest size and fills the whole screen. The CROP button (C) still lets you adjust it by hand.",
@@ -9004,7 +9568,9 @@ public class ZimCut extends JFrame {
                 T("Text stays inside the frame, cannot overlap another text and snaps to block edges, to the audio end and to other texts.",
                         "Текст остаётся в кадре, не налезает на другой текст и прилипает к краям блоков, к концу аудио и к другим текстам."),
                 T("Opacity works for text too, and text blocks never move between tracks.",
-                        "Прозрачность работает и для текста, а между дорожками текстовые блоки не переносятся.")
+                        "Прозрачность работает и для текста, а между дорожками текстовые блоки не переносятся."),
+                T("Emoji in the text are drawn in colour (Twemoji): type or paste them and they show up in the input field, in the preview and in the export.",
+                        "Эмодзи в тексте рисуются цветными (Twemoji): набери или вставь — они видны в окне ввода, в превью и в экспорте.")
         });
 
         guideSection(sb, T("OVERLAY MEDIA", "МЕДИА НА НАЛОЖЕНИИ"), new String[]{
@@ -14775,38 +15341,7 @@ public class ZimCut extends JFrame {
             return new Font("Segoe UI", Font.BOLD, fontPx(tc, fr));
         }
 
-        // шрифт с эмодзи (стандартные из Windows), null — если в системе нет
-        private Font emojiFontFor(float size) {
-            Font base = emojiBaseFont();
-            return base == null ? null : base.deriveFont(size);
-        }
-
-        // разбивает строку на куски: обычный шрифт + шрифт эмодзи
-        private List<Object[]> emojiRuns(String ln, Font base) {
-            List<Object[]> runs = new ArrayList<>();
-            if (ln == null || ln.isEmpty()) return runs;
-            StringBuilder sb = new StringBuilder();
-            Font cur = null;
-            for (int i = 0; i < ln.length(); ) {
-                int cp = ln.codePointAt(i);
-                int n = Character.charCount(cp);
-                Font use = base;
-                if (!base.canDisplay(cp)) {
-                    Font ef = emojiFontFor(base.getSize2D());
-                    if (ef != null) use = ef;
-                }
-                if (cur == null) cur = use;
-                if (use != cur) {
-                    runs.add(new Object[]{cur, sb.toString()});
-                    sb.setLength(0);
-                    cur = use;
-                }
-                sb.append(ln, i, i + n);
-                i += n;
-            }
-            if (cur != null && sb.length() > 0) runs.add(new Object[]{cur, sb.toString()});
-            return runs;
-        }
+        // эмодзи рисуются картинками Twemoji — см. emojiSegments/drawEmojiLine выше
 
         private Dimension itemBox(TextClip tc, Rectangle fr) {
             if (tc.isMedia()) return imageBoxPx(tc, fr.width, fr.height);
@@ -14819,10 +15354,12 @@ public class ZimCut extends JFrame {
         }
 
         private Dimension textBox(TextClip tc, Rectangle fr) {
-            FontMetrics fm = getFontMetrics(textFont(tc, fr));
+            Font f = textFont(tc, fr);
+            FontMetrics fm = getFontMetrics(f);
             String[] lines = textLines(tc);
+            int fs = f.getSize();
             int bw = 1;
-            for (String ln : lines) bw = Math.max(bw, fm.stringWidth(ln));
+            for (String ln : lines) bw = Math.max(bw, emojiLineWidth(ln, fm, fs));
             int bh = Math.max(fm.getHeight(), lines.length * fm.getHeight());
             return new Dimension(bw, bh);
         }
@@ -15230,31 +15767,14 @@ public class ZimCut extends JFrame {
             AffineTransform old = g2.getTransform();
             g2.rotate(Math.toRadians(tc.rot), c.x, c.y);
 
-            int lh = fm.getHeight();
+            int fs = f.getSize();
+            int lh = Math.max(fm.getHeight(), emojiSize(fs) + 2);
             int totalH = lines.length * lh;
             int ty = c.y - totalH / 2 + fm.getAscent();
             for (String ln : lines) {
-                List<Object[]> runs = emojiRuns(ln, f);
-                int tw = 0;
-                for (Object[] r : runs) {
-                    g2.setFont((Font) r[0]);
-                    tw += g2.getFontMetrics().stringWidth((String) r[1]);
-                }
+                int tw = emojiLineWidth(ln, fm, fs);
                 int tx = c.x - tw / 2;
-                int cx = tx;
-                for (Object[] r : runs) {   // тень
-                    g2.setFont((Font) r[0]);
-                    g2.setColor(new Color(0, 0, 0, (int) Math.round(170 * alpha)));
-                    g2.drawString((String) r[1], cx + 1, ty + 1);
-                    cx += g2.getFontMetrics().stringWidth((String) r[1]);
-                }
-                cx = tx;
-                for (Object[] r : runs) {   // сам текст
-                    g2.setFont((Font) r[0]);
-                    g2.setColor(new Color(255, 255, 255, (int) Math.round(255 * alpha)));
-                    g2.drawString((String) r[1], cx, ty);
-                    cx += g2.getFontMetrics().stringWidth((String) r[1]);
-                }
+                drawEmojiLine(g2, ln, f, fs, tx, ty, alpha);
                 ty += lh;
             }
 
